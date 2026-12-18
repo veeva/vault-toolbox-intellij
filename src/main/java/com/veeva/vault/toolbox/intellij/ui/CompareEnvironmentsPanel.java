@@ -44,7 +44,6 @@ import javax.swing.tree.DefaultTreeModel;
 import java.awt.*;
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumSet;
@@ -87,8 +86,9 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
     private JBLabel targetAuthStatus;
     private JBLabel sourceDnsLabel;
     private JBLabel targetDnsLabel;
-    private JButton sourceSignInBtn;
-    private JButton targetSignInBtn;
+    private JButton sourceSignInButton;
+    private JButton targetSignInButton;
+    private JButton swapButton;
     private VaultClient sourceClient;
     private VaultClient targetClient;
     private String sourceClientDns = null;
@@ -100,9 +100,10 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
     private JButton cancelButton;
     private JProgressBar loadingBar;
     private ProgressIndicator runningIndicator;
+    private int comparisonRunId = 0;
 
     private final List<DiffEntry> entries = new ArrayList<>();
-    private File lastComparisonBaseDir;
+    private File lastComparisonBaseDirectory;
     private Tree resultsTree;
     private DefaultTreeModel treeModel;
     private DiffRequestPanel diffPanel;
@@ -110,13 +111,13 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
     private JComboBox<String> resultsFilterCombo;
     private SearchTextField searchField;
 
-    private JCheckBox enableApplyBtn;
+    private JCheckBox enableApplyCheckBox;
     private JPanel applyActionStrip;
     private JPanel appliedBanner;
     private JBLabel appliedBannerLabel;
-    private JButton applyToTargetBtn;
-    private JButton applyToSourceBtn;
-    private JButton revertBtn;
+    private JButton applyToTargetButton;
+    private JButton applyToSourceButton;
+    private JButton revertButton;
     private JComboBox<String> viewModeCombo;
     private boolean applyChangesEnabled = false;
     private boolean applyInProgress = false;
@@ -125,7 +126,7 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
     private final Set<String> recentlyApplied = new LinkedHashSet<>();
     private final Map<String, File> backups = new LinkedHashMap<>();
     private final Map<String, Boolean> applyDirections = new LinkedHashMap<>();
-    private Map<ComparisonType, File[]> comparisonDirs = new LinkedHashMap<>();
+    private Map<ComparisonType, File[]> comparisonDirectories = new LinkedHashMap<>();
 
 
     /**
@@ -165,75 +166,75 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
     private JPanel buildSettingsPanel() {
         sourceDnsLabel = new JBLabel(" ");
         sourceDnsLabel.setForeground(JBColor.namedColor("Label.infoForeground", JBColor.GRAY));
-        sourceSignInBtn = new JButton("Sign In");
+        sourceSignInButton = new JButton("Sign In");
 
         sourceAuthStatus = new JBLabel(" ");
         sourceAuthStatus.setFont(sourceAuthStatus.getFont().deriveFont(sourceAuthStatus.getFont().getSize() - 1f));
 
         targetDnsLabel = new JBLabel(" ");
         targetDnsLabel.setForeground(JBColor.namedColor("Label.infoForeground", JBColor.GRAY));
-        targetSignInBtn = new JButton("Sign In");
+        targetSignInButton = new JButton("Sign In");
 
         targetAuthStatus = new JBLabel(" ");
         targetAuthStatus.setFont(targetAuthStatus.getFont().deriveFont(targetAuthStatus.getFont().getSize() - 1f));
 
-        sourceSignInBtn.addActionListener(e -> {
-            VaultAuthDialog dlg = new VaultAuthDialog(toolboxProject.getProject(), toolboxProject);
-            if (dlg.showAndGet()) {
-                String dns = dlg.getAuthenticatedDns();
-                setClient(dlg.getAuthenticatedClient(), true, dns);
+        sourceSignInButton.addActionListener(event -> {
+            VaultAuthDialog signInDialog = new VaultAuthDialog(toolboxProject.getProject(), toolboxProject);
+            if (signInDialog.showAndGet()) {
+                String dns = signInDialog.getAuthenticatedDns();
+                setClient(signInDialog.getAuthenticatedClient(), true, dns);
                 setAuthStatus(sourceAuthStatus, true, "Authenticated");
                 sourceDnsLabel.setText(dns);
                 sourceDnsLabel.setForeground(UIManager.getColor("Label.foreground"));
-                sourceSignInBtn.setText("Change");
+                sourceSignInButton.setText("Change");
                 updateCompareButton();
-                resetApplyState();
+                discardComparisonResults();
             }
         });
-        targetSignInBtn.addActionListener(e -> {
-            VaultAuthDialog dlg = new VaultAuthDialog(toolboxProject.getProject(), toolboxProject);
-            if (dlg.showAndGet()) {
-                String dns = dlg.getAuthenticatedDns();
-                setClient(dlg.getAuthenticatedClient(), false, dns);
+        targetSignInButton.addActionListener(event -> {
+            VaultAuthDialog signInDialog = new VaultAuthDialog(toolboxProject.getProject(), toolboxProject);
+            if (signInDialog.showAndGet()) {
+                String dns = signInDialog.getAuthenticatedDns();
+                setClient(signInDialog.getAuthenticatedClient(), false, dns);
                 setAuthStatus(targetAuthStatus, true, "Authenticated");
                 targetDnsLabel.setText(dns);
                 targetDnsLabel.setForeground(UIManager.getColor("Label.foreground"));
-                targetSignInBtn.setText("Change");
+                targetSignInButton.setText("Change");
                 updateCompareButton();
-                resetApplyState();
+                discardComparisonResults();
             }
         });
 
         mdlCheckBox = new JCheckBox("MDL", true);
         mdlFilterCombo = new JComboBox<>(MdlFilter.values());
         mdlFilterCombo.setSelectedItem(MdlFilter.ALL);
-        mdlCheckBox.addActionListener(e -> {
+        mdlCheckBox.addActionListener(event -> {
             mdlFilterCombo.setEnabled(mdlCheckBox.isSelected());
             applyResultsFilter();
         });
-        mdlFilterCombo.addActionListener(e -> applyResultsFilter());
+        mdlFilterCombo.addActionListener(event -> applyResultsFilter());
 
         sdkCheckBox = new JCheckBox("SDK", false);
-        sdkCheckBox.addActionListener(e -> applyResultsFilter());
+        sdkCheckBox.addActionListener(event -> applyResultsFilter());
 
         compareButton = new JButton("Compare", AllIcons.Actions.Execute);
         compareButton.setEnabled(false);
-        compareButton.addActionListener(e -> runComparison());
+        compareButton.addActionListener(event -> runComparison());
 
         cancelButton = new JButton("Stop", AllIcons.Actions.Suspend);
         cancelButton.setVisible(false);
-        cancelButton.addActionListener(e -> cancelComparison());
+        cancelButton.addActionListener(event -> cancelComparison());
 
-        JPanel sourceRow = buildVaultRow("Source:", sourceDnsLabel, sourceSignInBtn, sourceAuthStatus);
-        JPanel targetRow = buildVaultRow("Target:", targetDnsLabel, targetSignInBtn, targetAuthStatus);
+        JPanel sourceRow = buildVaultRow("Source:", sourceDnsLabel, sourceSignInButton, sourceAuthStatus);
+        JPanel targetRow = buildVaultRow("Target:", targetDnsLabel, targetSignInButton, targetAuthStatus);
 
-        JButton swapBtn = new JButton("⇅ Swap");
-        swapBtn.setToolTipText("Swap Source and Target vaults");
-        swapBtn.addActionListener(e -> swapVaults());
+        swapButton = new JButton("⇅ Swap");
+        swapButton.setToolTipText("Swap Source and Target vaults");
+        swapButton.addActionListener(event -> swapVaults());
 
         JPanel optionsRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
         optionsRow.setOpaque(false);
-        optionsRow.add(swapBtn);
+        optionsRow.add(swapButton);
         optionsRow.add(Box.createHorizontalStrut(8));
         optionsRow.add(new JBLabel("Compare:"));
         optionsRow.add(mdlCheckBox);
@@ -249,12 +250,12 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                 JBUI.Borders.customLine(JBColor.border(), 0, 0, 1, 0),
                 JBUI.Borders.empty(8, 10, 8, 10)));
 
-        GridBagConstraints pc = new GridBagConstraints();
-        pc.fill = GridBagConstraints.HORIZONTAL;
-        pc.weightx = 1.0; pc.gridx = 0;
-        pc.gridy = 0; pc.insets = JBUI.insetsBottom(6); panel.add(sourceRow, pc);
-        pc.gridy = 1; pc.insets = JBUI.insetsBottom(6); panel.add(targetRow, pc);
-        pc.gridy = 2; pc.insets = new Insets(0, -4, 0, 0); panel.add(optionsRow, pc);
+        GridBagConstraints rowConstraints = new GridBagConstraints();
+        rowConstraints.fill = GridBagConstraints.HORIZONTAL;
+        rowConstraints.weightx = 1.0; rowConstraints.gridx = 0;
+        rowConstraints.gridy = 0; rowConstraints.insets = JBUI.insetsBottom(6); panel.add(sourceRow, rowConstraints);
+        rowConstraints.gridy = 1; rowConstraints.insets = JBUI.insetsBottom(6); panel.add(targetRow, rowConstraints);
+        rowConstraints.gridy = 2; rowConstraints.insets = new Insets(0, -4, 0, 0); panel.add(optionsRow, rowConstraints);
         return panel;
     }
 
@@ -263,23 +264,23 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
      *
      * @param label      the label for the row
      * @param dnsLabel   the label displaying DNS
-     * @param signInBtn  the sign in button
+     * @param signInButton  the sign in button
      * @param authStatus the label displaying auth status
      * @return the row panel
      */
-    private JPanel buildVaultRow(String label, JBLabel dnsLabel, JButton signInBtn, JBLabel authStatus) {
+    private JPanel buildVaultRow(String label, JBLabel dnsLabel, JButton signInButton, JBLabel authStatus) {
         JPanel row = new JPanel(new GridBagLayout());
         row.setOpaque(false);
-        GridBagConstraints g = new GridBagConstraints();
-        g.anchor = GridBagConstraints.WEST; g.gridy = 0;
-        g.gridx = 0; g.weightx = 0; g.fill = GridBagConstraints.NONE; g.insets = JBUI.insetsRight(6);
-        row.add(new JBLabel(label), g);
-        g.gridx = 1; g.weightx = 0; g.fill = GridBagConstraints.NONE; g.insets = JBUI.insetsRight(8);
-        row.add(signInBtn, g);
-        g.gridx = 2; g.weightx = 1.0; g.fill = GridBagConstraints.HORIZONTAL; g.insets = JBUI.insetsRight(8);
-        row.add(dnsLabel, g);
-        g.gridx = 3; g.weightx = 0; g.fill = GridBagConstraints.NONE; g.insets = JBUI.emptyInsets();
-        row.add(authStatus, g);
+        GridBagConstraints constraints = new GridBagConstraints();
+        constraints.anchor = GridBagConstraints.WEST; constraints.gridy = 0;
+        constraints.gridx = 0; constraints.weightx = 0; constraints.fill = GridBagConstraints.NONE; constraints.insets = JBUI.insetsRight(6);
+        row.add(new JBLabel(label), constraints);
+        constraints.gridx = 1; constraints.weightx = 0; constraints.fill = GridBagConstraints.NONE; constraints.insets = JBUI.insetsRight(8);
+        row.add(signInButton, constraints);
+        constraints.gridx = 2; constraints.weightx = 1.0; constraints.fill = GridBagConstraints.HORIZONTAL; constraints.insets = JBUI.insetsRight(8);
+        row.add(dnsLabel, constraints);
+        constraints.gridx = 3; constraints.weightx = 0; constraints.fill = GridBagConstraints.NONE; constraints.insets = JBUI.emptyInsets();
+        row.add(authStatus, constraints);
         return row;
     }
 
@@ -296,7 +297,7 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
         resultsTree.setShowsRootHandles(true);
         resultsTree.setCellRenderer(new DiffTreeCellRenderer());
 
-        resultsTree.addTreeSelectionListener(e -> {
+        resultsTree.addTreeSelectionListener(event -> {
             DefaultMutableTreeNode node =
                     (DefaultMutableTreeNode) resultsTree.getLastSelectedPathComponent();
             if (node != null && node.isLeaf() && node.getUserObject() instanceof DiffEntry entry) {
@@ -318,31 +319,31 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
         appliedBanner.add(appliedBannerLabel);
         appliedBanner.setVisible(false);
 
-        applyToSourceBtn = new JButton("Target to Source", AllIcons.General.ArrowLeft);
-        applyToSourceBtn.setEnabled(false);
-        applyToSourceBtn.addActionListener(e -> { if (selectedEntry != null) applyChange(selectedEntry, false); });
+        applyToSourceButton = new JButton("Target to Source", AllIcons.General.ArrowLeft);
+        applyToSourceButton.setEnabled(false);
+        applyToSourceButton.addActionListener(event -> { if (selectedEntry != null) applyChange(selectedEntry, false); });
 
-        revertBtn = new JButton("Revert", AllIcons.Actions.Rollback);
-        revertBtn.setEnabled(false);
-        revertBtn.addActionListener(e -> { if (selectedEntry != null) revertChange(selectedEntry); });
+        revertButton = new JButton("Revert", AllIcons.Actions.Rollback);
+        revertButton.setEnabled(false);
+        revertButton.addActionListener(event -> { if (selectedEntry != null) revertChange(selectedEntry); });
 
-        applyToTargetBtn = new JButton("Source to Target", AllIcons.General.ArrowRight);
-        applyToTargetBtn.setHorizontalTextPosition(SwingConstants.LEFT);
-        applyToTargetBtn.setEnabled(false);
-        applyToTargetBtn.addActionListener(e -> { if (selectedEntry != null) applyChange(selectedEntry, true); });
+        applyToTargetButton = new JButton("Source to Target", AllIcons.General.ArrowRight);
+        applyToTargetButton.setHorizontalTextPosition(SwingConstants.LEFT);
+        applyToTargetButton.setEnabled(false);
+        applyToTargetButton.addActionListener(event -> { if (selectedEntry != null) applyChange(selectedEntry, true); });
 
         viewModeCombo = new JComboBox<>(new String[]{"Raw MDL View", "Semantic JSON View"});
-        viewModeCombo.addActionListener(e -> { 
+        viewModeCombo.addActionListener(event -> { 
             if (!isUpdatingViewMode && selectedEntry != null) {
                 showInlineDiff(selectedEntry); 
             }
         });
         viewModeCombo.setEnabled(false);
 
-        enableApplyBtn = new JCheckBox("Enable Apply Changes");
-        enableApplyBtn.setToolTipText("Enable applying changes between Vaults (irreversible)");
-        enableApplyBtn.addActionListener(e -> {
-            if (enableApplyBtn.isSelected()) {
+        enableApplyCheckBox = new JCheckBox("Enable Apply Changes");
+        enableApplyCheckBox.setToolTipText("Enable applying changes between Vaults (irreversible)");
+        enableApplyCheckBox.addActionListener(event -> {
+            if (enableApplyCheckBox.isSelected()) {
                 enableApplyChanges();
             } else {
                 disableApplyChanges();
@@ -351,7 +352,7 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
 
         JPanel viewModeStrip = new JPanel(new BorderLayout(4, 4));
         viewModeStrip.setBorder(JBUI.Borders.empty(2, 6));
-        viewModeStrip.add(enableApplyBtn, BorderLayout.WEST);
+        viewModeStrip.add(enableApplyCheckBox, BorderLayout.WEST);
         
         JPanel comboPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
         comboPanel.add(viewModeCombo);
@@ -359,9 +360,9 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
 
         applyActionStrip = new JPanel(new FlowLayout(FlowLayout.CENTER, 6, 4));
         applyActionStrip.setBorder(JBUI.Borders.customLine(JBColor.border(), 1, 0, 0, 0));
-        applyActionStrip.add(applyToSourceBtn);
-        applyActionStrip.add(revertBtn);
-        applyActionStrip.add(applyToTargetBtn);
+        applyActionStrip.add(applyToSourceButton);
+        applyActionStrip.add(revertButton);
+        applyActionStrip.add(applyToTargetButton);
         applyActionStrip.setVisible(false);
 
         JPanel topBannerPanel = new JPanel(new BorderLayout());
@@ -375,14 +376,31 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
 
         resultsFilterCombo = new JComboBox<>(new String[]{
                 FILTER_DIFFS, FILTER_ALL, "Modified", "Source Only", "Target Only"});
-        resultsFilterCombo.addActionListener(e -> applyResultsFilter());
+        resultsFilterCombo.addActionListener(event -> applyResultsFilter());
 
         searchField = new SearchTextField(false);
-        searchField.getTextEditor().getEmptyText().setText("Search files…");
+        searchField.getTextEditor().getEmptyText().setText("Search files");
         searchField.getTextEditor().getDocument().addDocumentListener(new DocumentListener() {
-            @Override public void insertUpdate(DocumentEvent e)  { applyResultsFilter(); }
-            @Override public void removeUpdate(DocumentEvent e)  { applyResultsFilter(); }
-            @Override public void changedUpdate(DocumentEvent e) {}
+            /**
+             * Refilters the results tree when text is typed into the search field.
+             *
+             * @param event the document change event
+             */
+            @Override public void insertUpdate(DocumentEvent event)  { applyResultsFilter(); }
+
+            /**
+             * Refilters the results tree when text is removed from the search field.
+             *
+             * @param event the document change event
+             */
+            @Override public void removeUpdate(DocumentEvent event)  { applyResultsFilter(); }
+
+            /**
+             * Ignores attribute changes, which do not change the search text.
+             *
+             * @param event the document change event
+             */
+            @Override public void changedUpdate(DocumentEvent event) {}
         });
 
         JBLabel treeTitle = new JBLabel("Files");
@@ -392,11 +410,11 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
         treeHeader.setBorder(JBUI.Borders.compound(
                 JBUI.Borders.customLine(JBColor.border(), 0, 0, 1, 0),
                 JBUI.Borders.empty(4, 8, 6, 8)));
-        GridBagConstraints hc = new GridBagConstraints();
-        hc.fill = GridBagConstraints.HORIZONTAL; hc.weightx = 1.0; hc.gridx = 0;
-        hc.gridy = 0; hc.insets = JBUI.insetsBottom(4); treeHeader.add(treeTitle, hc);
-        hc.gridy = 1; hc.insets = JBUI.insetsBottom(4); treeHeader.add(resultsFilterCombo, hc);
-        hc.gridy = 2; hc.insets = JBUI.emptyInsets();   treeHeader.add(searchField, hc);
+        GridBagConstraints headerConstraints = new GridBagConstraints();
+        headerConstraints.fill = GridBagConstraints.HORIZONTAL; headerConstraints.weightx = 1.0; headerConstraints.gridx = 0;
+        headerConstraints.gridy = 0; headerConstraints.insets = JBUI.insetsBottom(4); treeHeader.add(treeTitle, headerConstraints);
+        headerConstraints.gridy = 1; headerConstraints.insets = JBUI.insetsBottom(4); treeHeader.add(resultsFilterCombo, headerConstraints);
+        headerConstraints.gridy = 2; headerConstraints.insets = JBUI.emptyInsets();   treeHeader.add(searchField, headerConstraints);
 
         JPanel treePanel = new JPanel(new BorderLayout());
         treePanel.add(treeHeader, BorderLayout.NORTH);
@@ -440,14 +458,14 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
     /**
      * Sets the text and color of the authentication status label.
      *
-     * @param label the label to update
-     * @param ok    whether auth is ok
-     * @param text  the status text
+     * @param label         the label to update
+     * @param authenticated whether authentication succeeded, or {@code null} when not yet known
+     * @param text          the status text
      */
-    private void setAuthStatus(JBLabel label, Boolean ok, String text) {
-        if (ok == null) {
+    private void setAuthStatus(JBLabel label, Boolean authenticated, String text) {
+        if (authenticated == null) {
             label.setForeground(JBColor.namedColor("Label.infoForeground", JBColor.GRAY));
-        } else if (ok) {
+        } else if (authenticated) {
             label.setForeground(new JBColor(new Color(0, 128, 0), new Color(98, 150, 85)));
         } else {
             label.setForeground(JBColor.RED);
@@ -456,10 +474,53 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
     }
 
     /**
-     * Updates the enable state of the compare button based on authentication.
+     * Updates the enable state of the compare button. Compare is enabled only when both Vaults are
+     * authenticated and no comparison is running.
      */
     private void updateCompareButton() {
-        compareButton.setEnabled(sourceClient != null && targetClient != null);
+        compareButton.setEnabled(runningIndicator == null && sourceClient != null && targetClient != null);
+    }
+
+    /**
+     * Enables the Swap and Sign In/Change buttons only while no comparison, apply or revert is running,
+     * so the Vaults cannot change under work that is still downloading or deploying.
+     */
+    private void updateVaultSelectionButtons() {
+        if (swapButton == null || sourceSignInButton == null || targetSignInButton == null) {
+            return;
+        }
+        boolean panelIdle = runningIndicator == null && !applyInProgress;
+        swapButton.setEnabled(panelIdle);
+        sourceSignInButton.setEnabled(panelIdle);
+        targetSignInButton.setEnabled(panelIdle);
+    }
+
+    /**
+     * Clears the results of the last comparison: the entries, the results tree, the diff viewer, the
+     * comparison directories and their temp files, and the apply state. Called before a new comparison
+     * and whenever a Vault changes, so Apply and Revert can never send files from an earlier pair of
+     * Vaults through the current clients.
+     */
+    private void clearComparisonResults() {
+        entries.clear();
+        treeModel.setRoot(new DefaultMutableTreeNode("root"));
+        diffPanel.setRequest(null);
+        resetApplyState();
+        comparisonDirectories = new LinkedHashMap<>();
+        deleteTemporaryDirectory(lastComparisonBaseDirectory);
+        lastComparisonBaseDirectory = null;
+    }
+
+    /**
+     * Discards the results of the last comparison after the source or target Vault changed, and tells
+     * the user to compare again when there were results to discard.
+     */
+    private void discardComparisonResults() {
+        boolean hadResults = !entries.isEmpty() || lastComparisonBaseDirectory != null;
+        clearComparisonResults();
+        if (hadResults) {
+            setStatus("Vaults changed. Run Compare again to see differences.");
+        }
     }
 
     /**
@@ -468,8 +529,8 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
     private void runComparison() {
         String sourceDns = getSourceDns();
         String targetDns = getTargetDns();
-        if (sourceDns == null || sourceDns.isBlank()) { setStatus("Please select a source vault."); return; }
-        if (targetDns == null || targetDns.isBlank()) { setStatus("Please select a target vault."); return; }
+        if (sourceDns == null || sourceDns.isBlank()) { setStatus("Select a source Vault."); return; }
+        if (targetDns == null || targetDns.isBlank()) { setStatus("Select a target Vault."); return; }
         if (sourceDns.equalsIgnoreCase(targetDns)) {
             com.intellij.openapi.ui.Messages.showErrorDialog(
                     toolboxProject.getProject(),
@@ -485,7 +546,7 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
         if (mdlCheckBox.isSelected()) types.add(ComparisonType.MDL);
         if (sdkCheckBox.isSelected()) types.add(ComparisonType.SDK);
         if (types.isEmpty()) {
-            setStatus("Please select at least one comparison type."); return;
+            setStatus("Select at least one comparison type."); return;
         }
 
         if (runningIndicator != null) {
@@ -493,23 +554,20 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
             runningIndicator = null;
         }
 
+        int runId = ++comparisonRunId;
         compareButton.setEnabled(false);
         cancelButton.setVisible(true);
         loadingBar.setVisible(true);
         revalidate();
-        setStatus("Downloading and comparing — this may take a moment...");
-        entries.clear();
-        treeModel.setRoot(new DefaultMutableTreeNode("root"));
-        diffPanel.setRequest(null);
-        deleteTempDir(lastComparisonBaseDir);
-        lastComparisonBaseDir = null;
-        resetApplyState();
+        setStatus("Downloading and comparing. This may take a moment.");
+        clearComparisonResults();
 
         CompareEnvironmentsTask task = new CompareEnvironmentsTask(
                 toolboxProject.getProject(), types, MdlFilter.ALL,
                 sourceDns, sourceClient, targetDns, targetClient,
-                this::onResultsReady, this::onComparisonCancelled);
+                results -> onResultsReady(runId, results), () -> onComparisonCancelled(runId));
         runningIndicator = new BackgroundableProcessIndicator(task);
+        updateVaultSelectionButtons();
         ProgressManager.getInstance().runProcessWithProgressAsynchronously(task, runningIndicator);
     }
 
@@ -525,34 +583,46 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
     /**
      * Callback invoked on the EDT when the task is cancelled by the user.
      * Restores UI state; temp file cleanup is handled by the task itself.
+     * Ignored when a newer comparison has started since the cancelled one.
+     *
+     * @param runId the run number of the cancelled comparison
      */
-    private void onComparisonCancelled() {
+    private void onComparisonCancelled(int runId) {
+        if (runId != comparisonRunId) return;
         runningIndicator = null;
         loadingBar.setVisible(false);
         cancelButton.setVisible(false);
-        compareButton.setEnabled(sourceClient != null && targetClient != null);
+        updateCompareButton();
+        updateVaultSelectionButtons();
         revalidate();
         setStatus("Comparison cancelled.");
     }
 
     /**
-     * Callback invoked when comparison results are ready.
+     * Callback invoked when comparison results are ready. When a newer comparison has started since
+     * this one, the results are stale: their temp files are deleted and the panel is left untouched.
      *
+     * @param runId   the run number of the comparison that produced the results
      * @param results the comparison results
      */
-    private void onResultsReady(Map<ComparisonType, File[]> results) {
+    private void onResultsReady(int runId, Map<ComparisonType, File[]> results) {
         ApplicationManager.getApplication().invokeLater(() -> {
+            if (runId != comparisonRunId) {
+                deleteTemporaryDirectory(comparisonBaseDirectory(results));
+                return;
+            }
             runningIndicator = null;
+            updateVaultSelectionButtons();
             entries.clear();
-            comparisonDirs = results;
+            comparisonDirectories = results;
             recentlyApplied.clear();
             deleteAllBackups();
             backups.clear();
 
-            for (var e : results.entrySet()) {
-                collectDiffs(e.getKey(), e.getValue()[0], e.getValue()[1]);
-                if (lastComparisonBaseDir == null && e.getValue()[0] != null) {
-                    lastComparisonBaseDir = e.getValue()[0].getParentFile().getParentFile();
+            for (var comparison : results.entrySet()) {
+                collectDiffs(comparison.getKey(), comparison.getValue()[0], comparison.getValue()[1]);
+                if (lastComparisonBaseDirectory == null && comparison.getValue()[0] != null) {
+                    lastComparisonBaseDirectory = comparison.getValue()[0].getParentFile().getParentFile();
                 }
             }
 
@@ -561,14 +631,14 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
             revalidate();
             resultsFilterCombo.setSelectedItem(FILTER_DIFFS);
             applyResultsFilter();
-            compareButton.setEnabled(true);
+            updateCompareButton();
 
             if (results.isEmpty()) {
                 setStatus("Comparison could not complete. Check the error notification.");
             } else if (entries.isEmpty()) {
                 setStatus("No files found.");
             } else {
-                long diffCount = entries.stream().filter(e -> !STATUS_IDENTICAL.equals(e.status())).count();
+                long diffCount = entries.stream().filter(entry -> !STATUS_IDENTICAL.equals(entry.status())).count();
                 setStatus(entries.size() + " file(s) compared — "
                         + (diffCount == 0 ? "no differences found." : diffCount + " difference(s). Select a file to view the diff."));
             }
@@ -576,40 +646,55 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
     }
 
     /**
+     * Returns the temp base directory that holds the downloaded files of a comparison.
+     *
+     * @param results the comparison results
+     * @return the base directory, or {@code null} when the results hold no directories
+     */
+    private static File comparisonBaseDirectory(Map<ComparisonType, File[]> results) {
+        for (File[] directories : results.values()) {
+            if (directories[0] != null) {
+                return directories[0].getParentFile().getParentFile();
+            }
+        }
+        return null;
+    }
+
+    /**
      * Collects file differences into the entries list.
      *
      * @param type   the comparison type
-     * @param srcDir the source directory
-     * @param tgtDir the target directory
+     * @param sourceDirectory the source directory
+     * @param targetDirectory the target directory
      */
-    private void collectDiffs(ComparisonType type, File srcDir, File tgtDir) {
-        if (!srcDir.exists() || !tgtDir.exists()) return;
+    private void collectDiffs(ComparisonType type, File sourceDirectory, File targetDirectory) {
+        if (!sourceDirectory.exists() || !targetDirectory.exists()) return;
 
         String[] extensions = type == ComparisonType.MDL ? new String[]{"mdl"} : new String[]{"java"};
 
-        Collection<File> srcFiles = FileUtils.listFiles(srcDir, extensions, true);
-        for (File srcFile : srcFiles) {
-            String rel     = srcDir.toURI().relativize(srcFile.toURI()).getPath();
-            File   tgtFile = new File(tgtDir, rel);
-            String[] parts = parseParts(rel);
-            if (!tgtFile.exists()) {
-                entries.add(new DiffEntry(type, "Source Only", parts[0], parts[1], srcFile, null));
+        Collection<File> sourceFiles = FileUtils.listFiles(sourceDirectory, extensions, true);
+        for (File sourceFile : sourceFiles) {
+            String relativePath     = sourceDirectory.toURI().relativize(sourceFile.toURI()).getPath();
+            File   targetFile = new File(targetDirectory, relativePath);
+            String[] parts = parseParts(relativePath);
+            if (!targetFile.exists()) {
+                entries.add(new DiffEntry(type, "Source Only", parts[0], parts[1], sourceFile, null));
             } else {
                 try {
-                    String status = FileUtils.contentEquals(srcFile, tgtFile) ? STATUS_IDENTICAL : "Modified";
-                    entries.add(new DiffEntry(type, status, parts[0], parts[1], srcFile, tgtFile));
-                } catch (IOException ex) {
-                    logger.error("Error comparing {}", rel, ex);
+                    String status = FileUtils.contentEquals(sourceFile, targetFile) ? STATUS_IDENTICAL : "Modified";
+                    entries.add(new DiffEntry(type, status, parts[0], parts[1], sourceFile, targetFile));
+                } catch (IOException compareFailure) {
+                    logger.error("Error comparing {}", relativePath, compareFailure);
                 }
             }
         }
 
-        Collection<File> tgtFiles = FileUtils.listFiles(tgtDir, extensions, true);
-        for (File tgtFile : tgtFiles) {
-            String rel = tgtDir.toURI().relativize(tgtFile.toURI()).getPath();
-            if (!new File(srcDir, rel).exists()) {
-                String[] parts = parseParts(rel);
-                entries.add(new DiffEntry(type, "Target Only", parts[0], parts[1], null, tgtFile));
+        Collection<File> targetFiles = FileUtils.listFiles(targetDirectory, extensions, true);
+        for (File targetFile : targetFiles) {
+            String relativePath = targetDirectory.toURI().relativize(targetFile.toURI()).getPath();
+            if (!new File(sourceDirectory, relativePath).exists()) {
+                String[] parts = parseParts(relativePath);
+                entries.add(new DiffEntry(type, "Target Only", parts[0], parts[1], null, targetFile));
             }
         }
     }
@@ -618,23 +703,23 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
      */
     private void applyResultsFilter() {
         String statusFilter = (String) resultsFilterCombo.getSelectedItem();
-        Object sel = mdlFilterCombo.getSelectedItem();
-        MdlFilter mdlFilter = sel instanceof MdlFilter mf ? mf : MdlFilter.ALL;
+        Object selectedFilter = mdlFilterCombo.getSelectedItem();
+        MdlFilter mdlFilter = selectedFilter instanceof MdlFilter selectedMdlFilter ? selectedMdlFilter : MdlFilter.ALL;
         boolean showMdl = mdlCheckBox.isSelected();
         boolean showSdk = sdkCheckBox.isSelected();
 
         String search = searchField.getText().trim().toLowerCase();
 
         List<DiffEntry> filtered = entries.stream()
-                .filter(e -> e.comparisonType() == ComparisonType.MDL ? showMdl : showSdk)
-                .filter(e -> e.comparisonType() != ComparisonType.MDL || mdlFilter.accepts(e.name()))
-                .filter(e -> {
-                    if (recentlyApplied.contains(entryKey(e))) return true;
+                .filter(entry -> entry.comparisonType() == ComparisonType.MDL ? showMdl : showSdk)
+                .filter(entry -> entry.comparisonType() != ComparisonType.MDL || mdlFilter.accepts(entry.name()))
+                .filter(entry -> {
+                    if (recentlyApplied.contains(entryKey(entry))) return true;
                     if (FILTER_ALL.equals(statusFilter)) return true;
-                    if (FILTER_DIFFS.equals(statusFilter)) return !STATUS_IDENTICAL.equals(e.status());
-                    return e.status().equals(statusFilter);
+                    if (FILTER_DIFFS.equals(statusFilter)) return !STATUS_IDENTICAL.equals(entry.status());
+                    return entry.status().equals(statusFilter);
                 })
-                .filter(e -> search.isEmpty() || e.name().toLowerCase().contains(search))
+                .filter(entry -> search.isEmpty() || entry.name().toLowerCase().contains(search))
                 .collect(Collectors.toList());
         buildResultsTree(filtered);
     }
@@ -648,8 +733,8 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
         DefaultMutableTreeNode root = new DefaultMutableTreeNode("root");
 
         Map<ComparisonType, List<DiffEntry>> bySection = new LinkedHashMap<>();
-        for (DiffEntry e : toShow)
-            bySection.computeIfAbsent(e.comparisonType(), k -> new ArrayList<>()).add(e);
+        for (DiffEntry entry : toShow)
+            bySection.computeIfAbsent(entry.comparisonType(), comparisonType -> new ArrayList<>()).add(entry);
 
         for (var sectionEntry : bySection.entrySet()) {
             List<DiffEntry> sectionEntries = sectionEntry.getValue();
@@ -657,15 +742,15 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                     new SectionNode(sectionEntry.getKey(), sectionEntries.size()));
 
             Map<String, List<DiffEntry>> byType = new LinkedHashMap<>();
-            for (DiffEntry e : sectionEntries)
-                byType.computeIfAbsent(e.componentType(), k -> new ArrayList<>()).add(e);
+            for (DiffEntry entry : sectionEntries)
+                byType.computeIfAbsent(entry.componentType(), componentType -> new ArrayList<>()).add(entry);
 
             for (var typeEntry : byType.entrySet()) {
                 List<DiffEntry> group = typeEntry.getValue();
                 DefaultMutableTreeNode typeNode =
                         new DefaultMutableTreeNode(new GroupNode(typeEntry.getKey(), group.size()));
                 group.stream()
-                     .sorted((a, b) -> a.name().compareToIgnoreCase(b.name()))
+                     .sorted((first, second) -> first.name().compareToIgnoreCase(second.name()))
                      .forEach(diff -> typeNode.add(new DefaultMutableTreeNode(diff)));
                 sectionNode.add(typeNode);
             }
@@ -715,12 +800,12 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                     return;
                 }
 
-                File srcFile = entry.sourceFile();
-                File tgtFile = entry.targetFile();
+                File sourceFile = entry.sourceFile();
+                File targetFile = entry.targetFile();
 
                 boolean isJsonAvailable = entry.comparisonType() == ComparisonType.MDL &&
-                        ((srcFile != null && new File(srcFile.getParentFile(), srcFile.getName() + ".json").exists()) ||
-                         (tgtFile != null && new File(tgtFile.getParentFile(), tgtFile.getName() + ".json").exists()));
+                        ((sourceFile != null && new File(sourceFile.getParentFile(), sourceFile.getName() + ".json").exists()) ||
+                         (targetFile != null && new File(targetFile.getParentFile(), targetFile.getName() + ".json").exists()));
 
                 viewModeCombo.setEnabled(isJsonAvailable);
                 if (!isJsonAvailable) {
@@ -729,63 +814,63 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                     isUpdatingViewMode = false;
                 }
 
-                String src = "";
-                String tgt = "";
+                String sourceText = "";
+                String targetText = "";
 
                 if (isJsonAvailable && "Semantic JSON View".equals(viewModeCombo.getSelectedItem())) {
-                    if (srcFile != null) {
-                        File jsonFile = new File(srcFile.getParentFile(), srcFile.getName() + ".json");
+                    if (sourceFile != null) {
+                        File jsonFile = new File(sourceFile.getParentFile(), sourceFile.getName() + ".json");
                         if (jsonFile.exists()) {
-                            src = FileUtils.readFileToString(jsonFile, "UTF-8");
+                            sourceText = FileUtils.readFileToString(jsonFile, "UTF-8");
                             try {
                                 com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-                                Object json = mapper.readValue(src, Object.class);
-                                src = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(json);
-                            } catch (Exception e) {}
+                                Object json = mapper.readValue(sourceText, Object.class);
+                                sourceText = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(json);
+                            } catch (Exception jsonFormatFailure) {}
                         } else {
-                            src = FileUtils.readFileToString(srcFile, "UTF-8");
+                            sourceText = FileUtils.readFileToString(sourceFile, "UTF-8");
                         }
                     }
-                    if (tgtFile != null) {
-                        File jsonFile = new File(tgtFile.getParentFile(), tgtFile.getName() + ".json");
+                    if (targetFile != null) {
+                        File jsonFile = new File(targetFile.getParentFile(), targetFile.getName() + ".json");
                         if (jsonFile.exists()) {
-                            tgt = FileUtils.readFileToString(jsonFile, "UTF-8");
+                            targetText = FileUtils.readFileToString(jsonFile, "UTF-8");
                             try {
                                 com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-                                Object json = mapper.readValue(tgt, Object.class);
-                                tgt = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(json);
-                            } catch (Exception e) {}
+                                Object json = mapper.readValue(targetText, Object.class);
+                                targetText = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(json);
+                            } catch (Exception jsonFormatFailure) {}
                         } else {
-                            tgt = FileUtils.readFileToString(tgtFile, "UTF-8");
+                            targetText = FileUtils.readFileToString(targetFile, "UTF-8");
                         }
                     }
                 } else {
-                    src = srcFile != null ? FileUtils.readFileToString(srcFile, "UTF-8") : "";
-                    tgt = tgtFile != null ? FileUtils.readFileToString(tgtFile, "UTF-8") : "";
+                    sourceText = sourceFile != null ? FileUtils.readFileToString(sourceFile, "UTF-8") : "";
+                    targetText = targetFile != null ? FileUtils.readFileToString(targetFile, "UTF-8") : "";
                 }
 
-                DocumentContent srcContent;
-                DocumentContent tgtContent;
+                DocumentContent sourceContent;
+                DocumentContent targetContent;
 
                 if (isJsonAvailable && "Semantic JSON View".equals(viewModeCombo.getSelectedItem())) {
-                    srcContent = DiffContentFactory.getInstance().create(src);
-                    tgtContent = DiffContentFactory.getInstance().create(tgt);
+                    sourceContent = DiffContentFactory.getInstance().create(sourceText);
+                    targetContent = DiffContentFactory.getInstance().create(targetText);
                 } else {
-                    com.intellij.openapi.vfs.VirtualFile srcVf = srcFile != null ? com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByIoFile(srcFile) : null;
-                    com.intellij.openapi.vfs.VirtualFile tgtVf = tgtFile != null ? com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByIoFile(tgtFile) : null;
+                    com.intellij.openapi.vfs.VirtualFile sourceVirtualFile = sourceFile != null ? com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByIoFile(sourceFile) : null;
+                    com.intellij.openapi.vfs.VirtualFile targetVirtualFile = targetFile != null ? com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByIoFile(targetFile) : null;
                     
-                    if (srcVf != null) com.intellij.openapi.fileEditor.impl.NonProjectFileWritingAccessProvider.allowWriting(com.intellij.util.containers.ContainerUtil.createMaybeSingletonList(srcVf));
-                    if (tgtVf != null) com.intellij.openapi.fileEditor.impl.NonProjectFileWritingAccessProvider.allowWriting(com.intellij.util.containers.ContainerUtil.createMaybeSingletonList(tgtVf));
+                    if (sourceVirtualFile != null) com.intellij.openapi.fileEditor.impl.NonProjectFileWritingAccessProvider.allowWriting(com.intellij.util.containers.ContainerUtil.createMaybeSingletonList(sourceVirtualFile));
+                    if (targetVirtualFile != null) com.intellij.openapi.fileEditor.impl.NonProjectFileWritingAccessProvider.allowWriting(com.intellij.util.containers.ContainerUtil.createMaybeSingletonList(targetVirtualFile));
 
-                    srcContent = srcVf != null ? (DocumentContent) DiffContentFactory.getInstance().createDocument(toolboxProject.getProject(), srcVf) : DiffContentFactory.getInstance().create(src);
-                    tgtContent = tgtVf != null ? (DocumentContent) DiffContentFactory.getInstance().createDocument(toolboxProject.getProject(), tgtVf) : DiffContentFactory.getInstance().create(tgt);
+                    sourceContent = sourceVirtualFile != null ? (DocumentContent) DiffContentFactory.getInstance().createDocument(toolboxProject.getProject(), sourceVirtualFile) : DiffContentFactory.getInstance().create(sourceText);
+                    targetContent = targetVirtualFile != null ? (DocumentContent) DiffContentFactory.getInstance().createDocument(toolboxProject.getProject(), targetVirtualFile) : DiffContentFactory.getInstance().create(targetText);
                 }
 
                 diffPanel.setRequest(new SimpleDiffRequest(
-                        entry.name(), srcContent, tgtContent,
+                        entry.name(), sourceContent, targetContent,
                         getSourceDns(), getTargetDns()));
-            } catch (Exception ex) {
-                logger.error("Failed to show diff for {}", entry.name(), ex);
+            } catch (Exception diffDisplayFailure) {
+                logger.error("Failed to show diff for {}", entry.name(), diffDisplayFailure);
             }
         });
     }
@@ -820,7 +905,7 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
         applyChangesEnabled = false;
         applyInProgress = false;
         selectedEntry = null;
-        if (enableApplyBtn != null) enableApplyBtn.setSelected(false);
+        if (enableApplyCheckBox != null) enableApplyCheckBox.setSelected(false);
         updateActionBar();
     }
 
@@ -833,22 +918,55 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
     }
 
     /**
-     * Handles the "Enable Apply Changes" toggle. Shows a warning dialog and enables apply mode if confirmed.
+     * Handles the "Enable Apply Changes" toggle. Checks on a pooled thread whether either Vault is a
+     * production Vault, because that check calls the Vault API, then continues on the EDT with
+     * {@link #confirmEnableApplyChanges}.
      */
     private void enableApplyChanges() {
         if (sourceClient == null || targetClient == null) {
             Messages.showErrorDialog(toolboxProject.getProject(),
                     "Both vaults must be authenticated before enabling apply changes.",
                     "Apply Changes");
-            enableApplyBtn.setSelected(false);
+            enableApplyCheckBox.setSelected(false);
             return;
         }
 
-        if (checkProductionVault(sourceClient, sourceClientDns) || checkProductionVault(targetClient, targetClientDns)) {
+        VaultClient checkedSourceClient = sourceClient;
+        VaultClient checkedTargetClient = targetClient;
+        String checkedSourceDns = sourceClientDns;
+        String checkedTargetDns = targetClientDns;
+        enableApplyCheckBox.setEnabled(false);
+        setStatus("Checking vault types");
+
+        ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            boolean productionVault = checkProductionVault(checkedSourceClient, checkedSourceDns)
+                    || checkProductionVault(checkedTargetClient, checkedTargetDns);
+            ApplicationManager.getApplication().invokeLater(() -> {
+                enableApplyCheckBox.setEnabled(true);
+                setStatus(" ");
+                if (sourceClient != checkedSourceClient || targetClient != checkedTargetClient
+                        || !enableApplyCheckBox.isSelected()) {
+                    enableApplyCheckBox.setSelected(false);
+                    return;
+                }
+                confirmEnableApplyChanges(productionVault);
+            }, ModalityState.any());
+        });
+    }
+
+    /**
+     * Finishes enabling apply mode on the EDT once the production check is done. Refuses when either
+     * Vault is a production Vault; otherwise shows the irreversibility warning and enables apply mode
+     * if the user confirms.
+     *
+     * @param productionVault whether the source or target Vault is a production Vault
+     */
+    private void confirmEnableApplyChanges(boolean productionVault) {
+        if (productionVault) {
             Message message = toolboxProject.newMessage();
             message.append("Apply changes cannot be enabled on a production vault.");
             message.showError();
-            enableApplyBtn.setSelected(false);
+            enableApplyCheckBox.setSelected(false);
             return;
         }
 
@@ -864,7 +982,7 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                 Messages.getWarningIcon());
 
         if (result != Messages.OK) {
-            enableApplyBtn.setSelected(false);
+            enableApplyCheckBox.setSelected(false);
             return;
         }
 
@@ -874,34 +992,35 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
     }
 
     /**
-     * Swaps the source and target vault configurations.
+     * Swaps the source and target vault configurations and discards the results of the last
+     * comparison, whose source and target files no longer match the swapped Vaults.
      */
     private void swapVaults() {
-        VaultClient tmpClient = sourceClient;
-        String tmpDns = sourceClientDns;
-        String tmpDnsText = sourceDnsLabel.getText();
-        String tmpBtnText = sourceSignInBtn.getText();
-        Color tmpDnsColor = sourceDnsLabel.getForeground();
-        String tmpAuthText = sourceAuthStatus.getText();
-        Color tmpAuthColor = sourceAuthStatus.getForeground();
+        VaultClient savedSourceClient = sourceClient;
+        String savedSourceDns = sourceClientDns;
+        String savedSourceDnsText = sourceDnsLabel.getText();
+        String savedSourceButtonText = sourceSignInButton.getText();
+        Color savedSourceDnsColor = sourceDnsLabel.getForeground();
+        String savedSourceAuthText = sourceAuthStatus.getText();
+        Color savedSourceAuthColor = sourceAuthStatus.getForeground();
 
         sourceClient = targetClient;
         sourceClientDns = targetClientDns;
         sourceDnsLabel.setText(targetDnsLabel.getText());
         sourceDnsLabel.setForeground(targetDnsLabel.getForeground());
-        sourceSignInBtn.setText(targetSignInBtn.getText());
+        sourceSignInButton.setText(targetSignInButton.getText());
         sourceAuthStatus.setText(targetAuthStatus.getText());
         sourceAuthStatus.setForeground(targetAuthStatus.getForeground());
 
-        targetClient = tmpClient;
-        targetClientDns = tmpDns;
-        targetDnsLabel.setText(tmpDnsText);
-        targetDnsLabel.setForeground(tmpDnsColor);
-        targetSignInBtn.setText(tmpBtnText);
-        targetAuthStatus.setText(tmpAuthText);
-        targetAuthStatus.setForeground(tmpAuthColor);
+        targetClient = savedSourceClient;
+        targetClientDns = savedSourceDns;
+        targetDnsLabel.setText(savedSourceDnsText);
+        targetDnsLabel.setForeground(savedSourceDnsColor);
+        targetSignInButton.setText(savedSourceButtonText);
+        targetAuthStatus.setText(savedSourceAuthText);
+        targetAuthStatus.setForeground(savedSourceAuthColor);
 
-        resetApplyState();
+        discardComparisonResults();
         updateCompareButton();
     }
 
@@ -925,8 +1044,8 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
             if (response != null && !response.isFailure() && response.getDomain() != null) {
                 return "PRODUCTION".equalsIgnoreCase(response.getDomain().getDomainType());
             }
-        } catch (Exception e) {
-            logger.warn("Could not determine production vault status for {}: {}", dns, e.getMessage());
+        } catch (Exception domainLookupFailure) {
+            logger.warn("Could not determine production vault status for {}: {}", dns, domainLookupFailure.getMessage());
         }
         return false;
     }
@@ -935,6 +1054,7 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
      * Shows/hides the apply strip and refreshes button states and the applied banner.
      */
     private void updateActionBar() {
+        updateVaultSelectionButtons();
         if (applyActionStrip == null) return;
         applyActionStrip.setVisible(applyChangesEnabled);
 
@@ -946,9 +1066,9 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
 
         if (selectedEntry == null) {
             setApplyButtonsEnabled(false, false, false);
-            applyToSourceBtn.setToolTipText("Select a file to apply");
-            applyToTargetBtn.setToolTipText("Select a file to apply");
-            revertBtn.setToolTipText("Select a file to revert");
+            applyToSourceButton.setToolTipText("Select a file to apply");
+            applyToTargetButton.setToolTipText("Select a file to apply");
+            revertButton.setToolTipText("Select a file to revert");
             updateAppliedBanner();
             return;
         }
@@ -964,11 +1084,11 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
 
         String fullSource = getSourceDns();
         String fullTarget = getTargetDns();
-        applyToSourceBtn.setToolTipText(canApplyToSource ? "Deploy target content to " + fullSource
+        applyToSourceButton.setToolTipText(canApplyToSource ? "Deploy target content to " + fullSource
                 : isApplied ? "Already applied" : "Not applicable for this entry");
-        applyToTargetBtn.setToolTipText(canApplyToTarget ? "Deploy source content to " + fullTarget
+        applyToTargetButton.setToolTipText(canApplyToTarget ? "Deploy source content to " + fullTarget
                 : isApplied ? "Already applied" : "Not applicable for this entry");
-        revertBtn.setToolTipText(isApplied
+        revertButton.setToolTipText(isApplied
                 ? (hasBackup ? "Re-deploy original content to undo the applied change"
                              : "Re-deploy original content (no prior backup)")
                 : "No applied change to revert");
@@ -984,9 +1104,9 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
      * @param target true to enable apply to target button
      */
     private void setApplyButtonsEnabled(boolean source, boolean revert, boolean target) {
-        if (applyToSourceBtn != null) applyToSourceBtn.setEnabled(source);
-        if (revertBtn        != null) revertBtn.setEnabled(revert);
-        if (applyToTargetBtn != null) applyToTargetBtn.setEnabled(target);
+        if (applyToSourceButton != null) applyToSourceButton.setEnabled(source);
+        if (revertButton        != null) revertButton.setEnabled(revert);
+        if (applyToTargetButton != null) applyToTargetButton.setEnabled(target);
     }
 
     /**
@@ -1025,27 +1145,28 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
 
 
         String key = entryKey(entry);
-        File originalDestFile = toTarget ? entry.targetFile() : entry.sourceFile();
-        if (originalDestFile != null && originalDestFile.exists() && !backups.containsKey(key)) {
-            File backup = new File(originalDestFile.getAbsolutePath() + ".bak");
+        File originalDestinationFile = toTarget ? entry.targetFile() : entry.sourceFile();
+        if (originalDestinationFile != null && originalDestinationFile.exists() && !backups.containsKey(key)) {
+            File backup = new File(originalDestinationFile.getAbsolutePath() + ".bak");
             try {
-                FileUtils.copyFile(originalDestFile, backup);
+                FileUtils.copyFile(originalDestinationFile, backup);
                 backups.put(key, backup);
-            } catch (IOException ex) {
-                logger.warn("Could not create backup for {}: {}", key, ex.getMessage());
+            } catch (IOException backupFailure) {
+                logger.warn("Could not create backup for {}: {}", key, backupFailure.getMessage());
             }
         }
 
         applyInProgress = true;
+        updateVaultSelectionButtons();
         setApplyButtonsEnabled(false, false, false);
-        setStatus("Checking vault type and applying changes to " + destinationDns + "…");
+        setStatus("Checking vault type and applying changes to " + destinationDns);
 
         ApplicationManager.getApplication().executeOnPooledThread(() -> {
             try {
                 if (checkProductionVault(destinationClient, destinationDns)) {
                     ApplicationManager.getApplication().invokeLater(() -> {
-                        File bk = backups.remove(key);
-                        if (bk != null) bk.delete();
+                        File discardedBackup = backups.remove(key);
+                        if (discardedBackup != null) discardedBackup.delete();
                         Message message = toolboxProject.newMessage();
                         message.append("This action cannot be performed on this vault.");
                         message.showError();
@@ -1061,15 +1182,15 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
 
                 ApplicationManager.getApplication().invokeLater(() -> {
                     if (success) {
-                        updateLocalDestFile(entry, toTarget, fileToApply);
+                        updateLocalDestinationFile(entry, toTarget, fileToApply);
                         recentlyApplied.add(key);
                         applyDirections.put(key, toTarget);
                         resultsTree.repaint();
                         showInlineDiff(entry);
                         setStatus("Changes applied to " + destinationDns + ".");
                     } else {
-                        File bk = backups.remove(key);
-                        if (bk != null) bk.delete();
+                        File discardedBackup = backups.remove(key);
+                        if (discardedBackup != null) discardedBackup.delete();
                         setStatus("Failed to apply changes to " + destinationDns + ".");
                     }
                     applyInProgress = false;
@@ -1077,15 +1198,15 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                     selectedEntry = entry;
                     updateActionBar();
                 }, ModalityState.any());
-            } catch (Exception ex) {
-                logger.error("Error applying changes for {}", key, ex);
+            } catch (Exception applyFailure) {
+                logger.error("Error applying changes for {}", key, applyFailure);
                 ApplicationManager.getApplication().invokeLater(() -> {
                     applyInProgress = false;
-                    File bk = backups.remove(key);
-                    if (bk != null) bk.delete();
+                    File discardedBackup = backups.remove(key);
+                    if (discardedBackup != null) discardedBackup.delete();
                     setStatus("Error applying changes.");
                     Messages.showErrorDialog(toolboxProject.getProject(),
-                            "Exception: " + ex.getMessage(),
+                            "Exception: " + applyFailure.getMessage(),
                             "Apply: " + entry.name() + " → " + destinationDns);
                     updateActionBar();
                 }, ModalityState.any());
@@ -1123,23 +1244,23 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
      * @param toTarget    true if applying source → target
      * @param fileToApply the source file being applied
      */
-    private void updateLocalDestFile(DiffEntry entry, boolean toTarget, File fileToApply) {
-        File destFile = toTarget ? entry.targetFile() : entry.sourceFile();
+    private void updateLocalDestinationFile(DiffEntry entry, boolean toTarget, File fileToApply) {
+        File destinationFile = toTarget ? entry.targetFile() : entry.sourceFile();
 
-        if (destFile == null) {
-            File[] dirs = comparisonDirs.get(entry.comparisonType());
-            if (dirs == null) return;
-            File fromDir = toTarget ? dirs[0] : dirs[1];
-            File toDir   = toTarget ? dirs[1] : dirs[0];
-            String rel = fromDir.toURI().relativize(fileToApply.toURI()).getPath();
-            destFile = new File(toDir, rel);
+        if (destinationFile == null) {
+            File[] directories = comparisonDirectories.get(entry.comparisonType());
+            if (directories == null) return;
+            File fromDirectory = toTarget ? directories[0] : directories[1];
+            File toDirectory   = toTarget ? directories[1] : directories[0];
+            String relativePath = fromDirectory.toURI().relativize(fileToApply.toURI()).getPath();
+            destinationFile = new File(toDirectory, relativePath);
         }
 
         try {
-            destFile.getParentFile().mkdirs();
-            FileUtils.copyFile(fileToApply, destFile);
-        } catch (IOException ex) {
-            logger.warn("Could not update local dest file: {}", ex.getMessage());
+            destinationFile.getParentFile().mkdirs();
+            FileUtils.copyFile(fileToApply, destinationFile);
+        } catch (IOException localCopyFailure) {
+            logger.warn("Could not update local dest file: {}", localCopyFailure.getMessage());
         }
     }
 
@@ -1187,8 +1308,10 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
             if (result != Messages.OK) return;
 
             applyInProgress = true;
+            updateVaultSelectionButtons();
+        updateVaultSelectionButtons();
             setApplyButtonsEnabled(false, false, false);
-            setStatus("Reverting (deleting from " + dns + ")…");
+            setStatus("Reverting (deleting from " + dns + ")");
 
             ApplicationManager.getApplication().executeOnPooledThread(() -> {
                 try {
@@ -1198,7 +1321,7 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                     ApplicationManager.getApplication().invokeLater(() -> {
                         applyInProgress = false;
                         if (success) {
-                            removeLocalDestFile(entry, wasAppliedToTarget);
+                            removeLocalDestinationFile(entry, wasAppliedToTarget);
                             recentlyApplied.remove(key);
                             applyDirections.remove(key);
                             resultsTree.repaint();
@@ -1211,13 +1334,13 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                         selectedEntry = entry;
                         updateActionBar();
                     }, ModalityState.any());
-                } catch (Exception ex) {
-                    logger.error("Error reverting changes for {}", key, ex);
+                } catch (Exception deleteFailure) {
+                    logger.error("Error reverting changes for {}", key, deleteFailure);
                     ApplicationManager.getApplication().invokeLater(() -> {
                         applyInProgress = false;
                         setStatus("Error reverting changes.");
                         Messages.showErrorDialog(toolboxProject.getProject(),
-                                "Exception: " + ex.getMessage(),
+                                "Exception: " + deleteFailure.getMessage(),
                                 "Revert: " + entry.name() + " in " + dns);
                         updateActionBar();
                     }, ModalityState.any());
@@ -1237,8 +1360,9 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
         if (result != Messages.OK) return;
 
         applyInProgress = true;
+        updateVaultSelectionButtons();
         setApplyButtonsEnabled(false, false, false);
-        setStatus("Reverting changes in " + dns + "…");
+        setStatus("Reverting changes in " + dns);
 
         ApplicationManager.getApplication().executeOnPooledThread(() -> {
             try {
@@ -1248,12 +1372,12 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                 ApplicationManager.getApplication().invokeLater(() -> {
                     applyInProgress = false;
                     if (success) {
-                        File destFile = wasAppliedToTarget ? entry.targetFile() : entry.sourceFile();
-                        if (destFile != null) {
+                        File destinationFile = wasAppliedToTarget ? entry.targetFile() : entry.sourceFile();
+                        if (destinationFile != null) {
                             try {
-                                FileUtils.copyFile(backup, destFile);
-                            } catch (IOException ex) {
-                                logger.warn("Could not restore local file from backup: {}", ex.getMessage());
+                                FileUtils.copyFile(backup, destinationFile);
+                            } catch (IOException restoreFailure) {
+                                logger.warn("Could not restore local file from backup: {}", restoreFailure.getMessage());
                             }
                         }
                         backup.delete();
@@ -1270,13 +1394,13 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                     selectedEntry = entry;
                     updateActionBar();
                 }, ModalityState.any());
-            } catch (Exception ex) {
-                logger.error("Error reverting changes for {}", key, ex);
+            } catch (Exception redeployFailure) {
+                logger.error("Error reverting changes for {}", key, redeployFailure);
                 ApplicationManager.getApplication().invokeLater(() -> {
                     applyInProgress = false;
                     setStatus("Error reverting changes.");
                     Messages.showErrorDialog(toolboxProject.getProject(),
-                            "Exception: " + ex.getMessage(),
+                            "Exception: " + redeployFailure.getMessage(),
                             "Revert: " + entry.name() + " in " + dns);
                     updateActionBar();
                 }, ModalityState.any());
@@ -1295,11 +1419,11 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
      */
     private VaultResponse deleteFromVault(VaultClient client, DiffEntry entry, File appliedFile) throws Exception {
         if (entry.comparisonType() == ComparisonType.MDL) {
-            String compType = entry.componentType();
-            String prefixDot = compType + ".";
-            String compName = entry.name().startsWith(prefixDot)
+            String componentType = entry.componentType();
+            String prefixDot = componentType + ".";
+            String componentName = entry.name().startsWith(prefixDot)
                     ? entry.name().substring(prefixDot.length()) : entry.name();
-            String dropStatement = "DROP " + compType + " " + compName + ";";
+            String dropStatement = "DROP " + componentType + " " + componentName + ";";
             return client.newRequest(MetaDataRequest.class)
                     .setRequestString(dropStatement)
                     .executeMDLScript();
@@ -1315,21 +1439,21 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
 
     /**
      * Removes the local temp file that was created in the destination directory by
-     * {@link #updateLocalDestFile} when a "Source Only" or "Target Only" entry was applied.
+     * {@link #updateLocalDestinationFile} when a "Source Only" or "Target Only" entry was applied.
      *
-     * @param entry           the diff entry
+     * @param entry              the diff entry
      * @param wasAppliedToTarget true if the apply went source → target
      */
-    private void removeLocalDestFile(DiffEntry entry, boolean wasAppliedToTarget) {
-        File[] dirs = comparisonDirs.get(entry.comparisonType());
-        if (dirs == null) return;
-        File fromDir = wasAppliedToTarget ? dirs[0] : dirs[1];
-        File toDir   = wasAppliedToTarget ? dirs[1] : dirs[0];
-        File srcFile = wasAppliedToTarget ? entry.sourceFile() : entry.targetFile();
-        if (srcFile == null) return;
-        String rel = fromDir.toURI().relativize(srcFile.toURI()).getPath();
-        File destFile = new File(toDir, rel);
-        if (destFile.exists()) destFile.delete();
+    private void removeLocalDestinationFile(DiffEntry entry, boolean wasAppliedToTarget) {
+        File[] directories = comparisonDirectories.get(entry.comparisonType());
+        if (directories == null) return;
+        File fromDirectory = wasAppliedToTarget ? directories[0] : directories[1];
+        File toDirectory   = wasAppliedToTarget ? directories[1] : directories[0];
+        File appliedFile = wasAppliedToTarget ? entry.sourceFile() : entry.targetFile();
+        if (appliedFile == null) return;
+        String relativePath = fromDirectory.toURI().relativize(appliedFile.toURI()).getPath();
+        File destinationFile = new File(toDirectory, relativePath);
+        if (destinationFile.exists()) destinationFile.delete();
     }
 
     /**
@@ -1341,48 +1465,48 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
      * @param title    the dialog title
      */
     private void showResultDialog(VaultResponse response, String title) {
-        int numErrors = 0;
-        int numWarnings = 0;
-        StringBuilder sb = new StringBuilder();
+        int errorCount = 0;
+        int warningCount = 0;
+        StringBuilder resultText = new StringBuilder();
         try {
             if (response == null) {
-                sb.append("No response received from vault.");
-                numErrors = 1;
+                resultText.append("No response received from vault.");
+                errorCount = 1;
             } else {
-                sb.append(response.getResponseStatus());
+                resultText.append(response.getResponseStatus());
                 if (response.getResponseMessage() != null) {
-                    sb.append("\n\n").append(response.getResponseMessage());
+                    resultText.append("\n\n").append(response.getResponseMessage());
                 }
                 if (response.hasErrors()) {
                     for (VaultResponse.APIResponseError error : response.getErrors()) {
-                        sb.append("\n").append(error.getMessage());
-                        numErrors++;
+                        resultText.append("\n").append(error.getMessage());
+                        errorCount++;
                     }
                 }
                 if (response instanceof MdlExecuteResponse mdlResponse) {
-                    MdlExecuteResponse.ScriptExecution exec = mdlResponse.getScriptExecution();
-                    if (exec != null) {
-                        numWarnings = exec.getWarnings() != null ? exec.getWarnings() : 0;
-                        numErrors += (exec.getFailures() != null ? exec.getFailures() : 0)
-                                + (exec.getExceptions() != null ? exec.getExceptions() : 0);
-                        sb.append("\n\nmessage = ").append(exec.getMessage());
-                        sb.append("\nwarnings = ").append(exec.getWarnings());
-                        sb.append("\nfailures = ").append(exec.getFailures());
-                        sb.append("\nexceptions = ").append(exec.getExceptions());
-                        sb.append("\ncomponents_affected = ").append(exec.getComponentsAffected());
+                    MdlExecuteResponse.ScriptExecution scriptExecution = mdlResponse.getScriptExecution();
+                    if (scriptExecution != null) {
+                        warningCount = scriptExecution.getWarnings() != null ? scriptExecution.getWarnings() : 0;
+                        errorCount += (scriptExecution.getFailures() != null ? scriptExecution.getFailures() : 0)
+                                + (scriptExecution.getExceptions() != null ? scriptExecution.getExceptions() : 0);
+                        resultText.append("\n\nmessage = ").append(scriptExecution.getMessage());
+                        resultText.append("\nwarnings = ").append(scriptExecution.getWarnings());
+                        resultText.append("\nfailures = ").append(scriptExecution.getFailures());
+                        resultText.append("\nexceptions = ").append(scriptExecution.getExceptions());
+                        resultText.append("\ncomponents_affected = ").append(scriptExecution.getComponentsAffected());
                     }
                     List<MdlExecuteResponse.StatementExecution> statements = mdlResponse.getStatementExecution();
                     if (statements != null) {
-                        for (MdlExecuteResponse.StatementExecution stmt : statements) {
-                            sb.append("\n\ncommand = ").append(stmt.getCommand());
-                            sb.append("\ncomponent = ").append(stmt.getComponent());
-                            sb.append("\nmessage = ").append(stmt.getMessage());
-                            sb.append("\nresponse = ").append(stmt.getResponse());
-                            Object rawErrors = stmt.get("errors");
+                        for (MdlExecuteResponse.StatementExecution statement : statements) {
+                            resultText.append("\n\ncommand = ").append(statement.getCommand());
+                            resultText.append("\ncomponent = ").append(statement.getComponent());
+                            resultText.append("\nmessage = ").append(statement.getMessage());
+                            resultText.append("\nresponse = ").append(statement.getResponse());
+                            Object rawErrors = statement.get("errors");
                             if (rawErrors instanceof List<?> errors) {
-                                for (Object errObj : errors) {
-                                    if (errObj instanceof Map<?, ?> errMap) {
-                                        sb.append("\n").append(errMap.get("message"));
+                                for (Object errorObject : errors) {
+                                    if (errorObject instanceof Map<?, ?> errorFields) {
+                                        resultText.append("\n").append(errorFields.get("message"));
                                     }
                                 }
                             }
@@ -1390,15 +1514,15 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                     }
                 }
             }
-        } catch (Exception ex) {
-            numErrors = 1;
-            sb.append("\nexception = ").append(ex.getMessage());
+        } catch (Exception responseReadFailure) {
+            errorCount = 1;
+            resultText.append("\nexception = ").append(FailureText.of(responseReadFailure));
         }
 
-        String text = sb.toString();
-        if (numErrors > 0) {
+        String text = resultText.toString();
+        if (errorCount > 0) {
             Messages.showErrorDialog(toolboxProject.getProject(), text, title);
-        } else if (numWarnings > 0) {
+        } else if (warningCount > 0) {
             Messages.showWarningDialog(toolboxProject.getProject(), text, title);
         } else {
             Messages.showInfoMessage(toolboxProject.getProject(), text, title);
@@ -1442,30 +1566,32 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
     /**
      * Disposes panel resources. Cancels any in-flight comparison task (which triggers
      * cleanup of its own temp dir via {@code onCancel}), then deletes the last completed
-     * run's temp dir and any backup files.
+     * run's temp dir and any backup files. Advances the run number first so callbacks from the
+     * cancelled comparison are ignored.
      */
     @Override
     public void dispose() {
+        comparisonRunId++;
         if (runningIndicator != null) {
             runningIndicator.cancel();
             runningIndicator = null;
         }
         deleteAllBackups();
-        deleteTempDir(lastComparisonBaseDir);
+        deleteTemporaryDirectory(lastComparisonBaseDirectory);
     }
 
     /**
      * Deletes temporary directories used for comparison.
      *
-     * @param dir the base directory
+     * @param directory the base directory
      */
-    private void deleteTempDir(File dir) {
-        if (dir == null) return;
+    private void deleteTemporaryDirectory(File directory) {
+        if (directory == null) return;
         ApplicationManager.getApplication().executeOnPooledThread(() -> {
             try {
-                FileUtils.deleteDirectory(dir);
-            } catch (IOException ex) {
-                logger.warn("Could not delete temp comparison dir: {}", dir, ex);
+                FileUtils.deleteDirectory(directory);
+            } catch (IOException deleteFailure) {
+                logger.warn("Could not delete temp comparison dir: {}", directory, deleteFailure);
             }
         });
     }
@@ -1481,10 +1607,23 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
         private static final Color IDENTICAL   = JBColor.namedColor("Label.disabledForeground", JBColor.GRAY);
         private static final Color APPLIED     = new JBColor(new Color(0, 100, 200),  new Color(90, 155, 230));
 
+        /**
+         * Renders a section, component type group, or diff entry node with an icon, a count or status
+         * label, and a color that shows whether the file is modified, only on one side, identical, or applied.
+         *
+         * @param tree     the tree being painted
+         * @param value    the tree node to render
+         * @param rowSelected whether the node is selected
+         * @param expanded whether the node is expanded
+         * @param leaf     whether the node is a leaf
+         * @param row      the row index of the node
+         * @param hasFocus whether the node has focus
+         * @return this renderer, configured for the node
+         */
         @Override
         public Component getTreeCellRendererComponent(JTree tree, Object value,
-                boolean sel, boolean expanded, boolean leaf, int row, boolean hasFocus) {
-            super.getTreeCellRendererComponent(tree, value, sel, expanded, leaf, row, hasFocus);
+                boolean rowSelected, boolean expanded, boolean leaf, int row, boolean hasFocus) {
+            super.getTreeCellRendererComponent(tree, value, rowSelected, expanded, leaf, row, hasFocus);
 
             if (!(value instanceof DefaultMutableTreeNode node)) return this;
 
@@ -1498,13 +1637,13 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                 setIcon(icon);
                 setText(section.type().name() + "  (" + section.count() + ")");
                 setFont(bold);
-                if (!sel) setForeground(tree.getForeground());
+                if (!rowSelected) setForeground(tree.getForeground());
 
             } else if (node.getUserObject() instanceof GroupNode group) {
                 setIcon(AllIcons.Nodes.Folder);
                 setText(group.name() + "  (" + group.count() + ")");
                 setFont(bold);
-                if (!sel) setForeground(tree.getForeground());
+                if (!rowSelected) setForeground(tree.getForeground());
 
             } else if (node.getUserObject() instanceof DiffEntry entry) {
                 setFont(plain);
@@ -1514,12 +1653,12 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                     setIcon(AllIcons.Actions.Checked);
                     setText(entry.name() + "  (applied)");
                     setToolTipText("Changes applied");
-                    if (!sel) setForeground(APPLIED);
+                    if (!rowSelected) setForeground(APPLIED);
                 } else if (STATUS_IDENTICAL.equals(entry.status())) {
                     setIcon(AllIcons.FileTypes.Text);
                     setText(entry.name());
                     setToolTipText("Identical");
-                    if (!sel) setForeground(IDENTICAL);
+                    if (!rowSelected) setForeground(IDENTICAL);
                 } else {
                     Color statusColor = switch (entry.status()) {
                         case "Source Only" -> SOURCE_ONLY;
@@ -1534,7 +1673,7 @@ public class CompareEnvironmentsPanel extends JPanel implements Disposable {
                     setIcon(statusIcon);
                     setText(entry.name());
                     setToolTipText(entry.status());
-                    if (!sel) setForeground(statusColor);
+                    if (!rowSelected) setForeground(statusColor);
                 }
             }
             return this;

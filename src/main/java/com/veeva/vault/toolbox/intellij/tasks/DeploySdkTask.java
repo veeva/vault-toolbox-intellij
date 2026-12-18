@@ -74,8 +74,8 @@ public class DeploySdkTask extends ToolboxTask {
 				logger.debug("deployment results = " + vaultResponse.getResponseStatus());
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 
@@ -95,8 +95,8 @@ public class DeploySdkTask extends ToolboxTask {
 						}));
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 }

@@ -25,14 +25,29 @@ public class DeveloperLogsDialog extends DialogWrapper {
 
         private final String displayName;
 
+        /**
+         * Creates a log type with the label shown in the log type switcher.
+         *
+         * @param displayName the human-readable name of the log type
+         */
         LogType(String displayName) {
             this.displayName = displayName;
         }
 
+        /**
+         * Returns the human-readable name of the log type.
+         *
+         * @return the display name
+         */
         public String getDisplayName() {
             return displayName;
         }
-        
+
+        /**
+         * Returns the display name so combo boxes render the readable label.
+         *
+         * @return the display name
+         */
         @Override
         public String toString() {
             return displayName;
@@ -57,6 +72,11 @@ public class DeveloperLogsDialog extends DialogWrapper {
         setTitle("Developer Logs");
     }
 
+    /**
+     * Builds the developer logs panel, opened on the initial log type, as the dialog body.
+     *
+     * @return the developer logs panel
+     */
     @Nullable
     @Override
     protected JComponent createCenterPanel() {

@@ -14,19 +14,31 @@ import org.jetbrains.annotations.Nullable;
  */
 public class VaultFindUsagesAction extends MdlEditorActionBase {
 
+    /**
+     * Enables the action when the caret is on a reference with a component name.
+     *
+     * @param reference the reference at the caret, or {@code null}
+     * @return {@code true} if the reference has a non-empty name
+     */
     @Override
-    protected boolean isEnabled(@Nullable MdlReferenceResolver.Ref ref) {
-        return ref != null && ref.name != null && !ref.name.isEmpty();
+    protected boolean isEnabled(@Nullable MdlReferenceResolver.Ref reference) {
+        return reference != null && reference.name != null && !reference.name.isEmpty();
     }
 
+    /**
+     * Searches the extracted MDL files for usages of the component named at the caret and shows the
+     * matches in a popup anchored to the editor.
+     *
+     * @param event the action event
+     */
     @Override
-    public void actionPerformed(@NotNull AnActionEvent e) {
-        Project project = e.getProject();
-        Editor editor = editor(e);
-        MdlReferenceResolver.Ref ref = resolve(e);
-        if (project == null || editor == null || ref == null || ref.name == null) {
+    public void actionPerformed(@NotNull AnActionEvent event) {
+        Project project = event.getProject();
+        Editor editor = editor(event);
+        MdlReferenceResolver.Ref reference = resolve(event);
+        if (project == null || editor == null || reference == null || reference.name == null) {
             return;
         }
-        MdlUsageSearch.findInMdl(project, editor.getContentComponent(), ref.name);
+        MdlUsageSearch.findInMdl(project, editor.getContentComponent(), reference.name);
     }
 }

@@ -8,7 +8,7 @@ import com.intellij.ui.components.JBCheckBox;
 import com.intellij.ui.components.JBRadioButton;
 import com.intellij.ui.components.JBTextField;
 import com.intellij.util.ui.JBUI;
-import com.veeva.vault.toolbox.intellij.credentials.BasicAuth;
+import com.veeva.vault.toolbox.core.auth.ApiAccessTokens;
 import com.veeva.vault.toolbox.intellij.credentials.VaultCredentialManager;
 import com.veeva.vault.toolbox.intellij.settings.SavedCredential;
 import com.veeva.vault.toolbox.intellij.settings.Vault;
@@ -17,22 +17,33 @@ import org.jetbrains.annotations.Nullable;
 
 import javax.swing.*;
 import java.awt.*;
+import java.time.DateTimeException;
 
 /**
- * Dialog for adding or editing a saved credential.
+ * Dialog for adding or editing a saved credential. The dialog only changes the credential object it was given
+ * and doesn't write to the password store: the caller reads the typed secret with {@link #getPlaintextSecret()}
+ * and stores it when the settings are applied, so Cancel in Settings leaves the stored secret untouched.
  */
 public class SavedCredentialDialog extends DialogWrapper {
 
     private final SavedCredential credential;
     private final boolean isNew;
+    private final String unsavedSecret;
 
     private final JBTextField labelField = new JBTextField(25);
     private final JBTextField dnsField = new JBTextField(25);
-    private final JBRadioButton basicAuthButton = new JBRadioButton("Basic");
-    private final JBRadioButton sessionAuthButton = new JBRadioButton("Session");
+    private final JBRadioButton basicAuthenticationButton = new JBRadioButton("Basic");
+    private final JBRadioButton sessionAuthenticationButton = new JBRadioButton("Session");
+    private final JBRadioButton apiTokenAuthenticationButton = new JBRadioButton("API Token");
     private final JBTextField usernameField = new JBTextField(25);
     private final JPasswordField passwordField = new JPasswordField(25);
     private final JPasswordField sessionIdField = new JPasswordField(25);
+    private final JPasswordField apiTokenField = new JPasswordField(25);
+    private final JBTextField apiTokenNameField = new JBTextField(25);
+    private final ExpirationDateField apiTokenExpirationField = new ExpirationDateField(25);
+    private final java.util.List<JComponent> basicRows = new java.util.ArrayList<>();
+    private final java.util.List<JComponent> sessionRows = new java.util.ArrayList<>();
+    private final java.util.List<JComponent> apiTokenRows = new java.util.ArrayList<>();
     private final JBCheckBox defaultCheckbox = new JBCheckBox("Set as default credential");
 
     /**
@@ -42,7 +53,22 @@ public class SavedCredentialDialog extends DialogWrapper {
      * @param existingCredential the existing credential to edit, or null to create a new one
      */
     public SavedCredentialDialog(@Nullable Component parent, @Nullable SavedCredential existingCredential) {
+        this(parent, existingCredential, null);
+    }
+
+    /**
+     * Constructs a dialog for adding or editing a credential whose secret may have been changed in Settings but
+     * not applied yet.
+     *
+     * @param parent             the parent component
+     * @param existingCredential the existing credential to edit, or null to create a new one
+     * @param unsavedSecret      the secret typed earlier and not yet stored, shown instead of the stored one; or
+     *                           null to show the stored secret
+     */
+    public SavedCredentialDialog(@Nullable Component parent, @Nullable SavedCredential existingCredential,
+                                 @Nullable String unsavedSecret) {
         super(parent, true);
+        this.unsavedSecret = unsavedSecret;
         this.isNew = existingCredential == null;
         this.credential = isNew ? new SavedCredential() : existingCredential;
         setTitle(isNew ? "Add Credential" : "Edit Credential");
@@ -52,7 +78,8 @@ public class SavedCredentialDialog extends DialogWrapper {
     }
 
     /**
-     * Populates the dialog fields with the existing credential's data.
+     * Populates the dialog fields with the existing credential's data. The secret field shows the unsaved
+     * secret when there is one, otherwise the stored secret, read on a pooled thread.
      */
     private void populateFields() {
         if (!isNew) {
@@ -60,32 +87,50 @@ public class SavedCredentialDialog extends DialogWrapper {
             dnsField.setText(credential.vaultDNS);
             usernameField.setText(credential.username);
             defaultCheckbox.setSelected(credential.isDefault);
-            if (credential.authenticationType == Vault.AuthenticationType.SESSION_ID) {
-                sessionAuthButton.setSelected(true);
+            apiTokenNameField.setText(credential.apiTokenName);
+            apiTokenExpirationField.setText(credential.apiTokenExpirationDate);
+            Vault.AuthenticationType authenticationType = credential.authenticationType != null
+                    ? credential.authenticationType : Vault.AuthenticationType.BASIC;
+            if (authenticationType == Vault.AuthenticationType.API_TOKEN) {
+                apiTokenAuthenticationButton.setSelected(true);
+            } else if (authenticationType == Vault.AuthenticationType.SESSION_ID) {
+                sessionAuthenticationButton.setSelected(true);
             } else {
-                basicAuthButton.setSelected(true);
+                basicAuthenticationButton.setSelected(true);
             }
-            updateAuthFields();
+            updateAuthenticationFields();
 
+            if (unsavedSecret != null) {
+                showSecret(authenticationType, unsavedSecret);
+                return;
+            }
             ApplicationManager.getApplication().executeOnPooledThread(() -> {
-                String password = null;
-                String sessionId = null;
-                if (credential.authenticationType == Vault.AuthenticationType.BASIC) {
-                    BasicAuth auth = VaultCredentialManager.getUsernamePasswordById(credential.id);
-                    if (auth != null) password = auth.getPassword();
-                } else {
-                    sessionId = VaultCredentialManager.getSessionIdById(credential.id);
-                }
-                final String finalPassword = password;
-                final String finalSessionId = sessionId;
-                ApplicationManager.getApplication().invokeLater(() -> {
-                    if (finalPassword != null) passwordField.setText(finalPassword);
-                    if (finalSessionId != null) sessionIdField.setText(finalSessionId);
-                }, com.intellij.openapi.application.ModalityState.any());
+                String secret = VaultCredentialManager.getSecretById(credential.id, authenticationType);
+                ApplicationManager.getApplication().invokeLater(() -> showSecret(authenticationType, secret),
+                        com.intellij.openapi.application.ModalityState.any());
             });
         } else {
-            basicAuthButton.setSelected(true);
-            updateAuthFields();
+            basicAuthenticationButton.setSelected(true);
+            updateAuthenticationFields();
+        }
+    }
+
+    /**
+     * Puts a secret into the field that matches the authentication type.
+     *
+     * @param authenticationType the authentication type the secret belongs to
+     * @param secret             the password, session ID, or API access token; null leaves the field unchanged
+     */
+    private void showSecret(Vault.AuthenticationType authenticationType, @Nullable String secret) {
+        if (secret == null) {
+            return;
+        }
+        if (authenticationType == Vault.AuthenticationType.API_TOKEN) {
+            apiTokenField.setText(secret);
+        } else if (authenticationType == Vault.AuthenticationType.SESSION_ID) {
+            sessionIdField.setText(secret);
+        } else {
+            passwordField.setText(secret);
         }
     }
 
@@ -97,49 +142,62 @@ public class SavedCredentialDialog extends DialogWrapper {
     @Nullable
     @Override
     protected JComponent createCenterPanel() {
-        ButtonGroup authGroup = new ButtonGroup();
-        authGroup.add(basicAuthButton);
-        authGroup.add(sessionAuthButton);
-        basicAuthButton.addActionListener(e -> updateAuthFields());
-        sessionAuthButton.addActionListener(e -> updateAuthFields());
+        ButtonGroup authenticationGroup = new ButtonGroup();
+        authenticationGroup.add(basicAuthenticationButton);
+        authenticationGroup.add(sessionAuthenticationButton);
+        authenticationGroup.add(apiTokenAuthenticationButton);
+        basicAuthenticationButton.addActionListener(event -> updateAuthenticationFields());
+        sessionAuthenticationButton.addActionListener(event -> updateAuthenticationFields());
+        apiTokenAuthenticationButton.addActionListener(event -> updateAuthenticationFields());
 
         addVisibilityToggle(passwordField);
         addVisibilityToggle(sessionIdField);
+        addVisibilityToggle(apiTokenField);
+        apiTokenNameField.getEmptyText().setText("Optional, as shown on your Vault user profile");
+        apiTokenExpirationField.getEmptyText().setText("YYYY-MM-DD (optional)");
+        apiTokenExpirationField.setFirstSelectableDaysFromToday(0);
+        apiTokenExpirationField.setToolTipText("The last day the token is valid. Vault Toolbox offers to renew it when fewer than "
+                + ApiAccessTokens.RENEWAL_WINDOW_DAYS + " days remain.");
 
-        JPanel authTypePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
-        authTypePanel.add(basicAuthButton);
-        authTypePanel.add(Box.createHorizontalStrut(8));
-        authTypePanel.add(sessionAuthButton);
+        JPanel authenticationTypePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        authenticationTypePanel.add(basicAuthenticationButton);
+        authenticationTypePanel.add(Box.createHorizontalStrut(8));
+        authenticationTypePanel.add(sessionAuthenticationButton);
+        authenticationTypePanel.add(Box.createHorizontalStrut(8));
+        authenticationTypePanel.add(apiTokenAuthenticationButton);
 
         JPanel panel = new JPanel(new GridBagLayout());
         panel.setBorder(JBUI.Borders.empty(10, 10, 0, 10));
 
-        GridBagConstraints labelGbc = new GridBagConstraints();
-        labelGbc.anchor = GridBagConstraints.WEST;
-        labelGbc.insets = JBUI.insets(4, 0, 4, 8);
-        labelGbc.gridx = 0;
+        GridBagConstraints labelConstraints = new GridBagConstraints();
+        labelConstraints.anchor = GridBagConstraints.WEST;
+        labelConstraints.insets = JBUI.insets(4, 0, 4, 8);
+        labelConstraints.gridx = 0;
 
-        GridBagConstraints fieldGbc = new GridBagConstraints();
-        fieldGbc.fill = GridBagConstraints.HORIZONTAL;
-        fieldGbc.weightx = 1.0;
-        fieldGbc.insets = JBUI.insets(4, 0, 4, 0);
-        fieldGbc.gridx = 1;
+        GridBagConstraints fieldConstraints = new GridBagConstraints();
+        fieldConstraints.fill = GridBagConstraints.HORIZONTAL;
+        fieldConstraints.weightx = 1.0;
+        fieldConstraints.insets = JBUI.insets(4, 0, 4, 0);
+        fieldConstraints.gridx = 1;
 
         int row = 0;
-        addFormRow(panel, labelGbc, fieldGbc, row++, "Label:", labelField);
-        addFormRow(panel, labelGbc, fieldGbc, row++, "Vault DNS:", dnsField);
-        addFormRow(panel, labelGbc, fieldGbc, row++, "Auth Type:", authTypePanel);
-        addFormRow(panel, labelGbc, fieldGbc, row++, "Username:", usernameField);
-        addFormRow(panel, labelGbc, fieldGbc, row++, "Password:", passwordField);
-        addFormRow(panel, labelGbc, fieldGbc, row++, "Session ID:", sessionIdField);
+        addFormRow(panel, labelConstraints, fieldConstraints, row++, "Label:", labelField);
+        addFormRow(panel, labelConstraints, fieldConstraints, row++, "Vault DNS:", dnsField);
+        addFormRow(panel, labelConstraints, fieldConstraints, row++, "Auth Type:", authenticationTypePanel);
+        basicRows.addAll(addFormRow(panel, labelConstraints, fieldConstraints, row++, "Username:", usernameField));
+        basicRows.addAll(addFormRow(panel, labelConstraints, fieldConstraints, row++, "Password:", passwordField));
+        sessionRows.addAll(addFormRow(panel, labelConstraints, fieldConstraints, row++, "Session ID:", sessionIdField));
+        apiTokenRows.addAll(addFormRow(panel, labelConstraints, fieldConstraints, row++, "API Token:", apiTokenField));
+        apiTokenRows.addAll(addFormRow(panel, labelConstraints, fieldConstraints, row++, "Token Name:", apiTokenNameField));
+        apiTokenRows.addAll(addFormRow(panel, labelConstraints, fieldConstraints, row++, "Expires on:", apiTokenExpirationField));
 
-        GridBagConstraints checkGbc = new GridBagConstraints();
-        checkGbc.gridx = 0;
-        checkGbc.gridy = row;
-        checkGbc.gridwidth = 2;
-        checkGbc.anchor = GridBagConstraints.WEST;
-        checkGbc.insets = JBUI.insets(8, 0, 4, 0);
-        panel.add(defaultCheckbox, checkGbc);
+        GridBagConstraints checkboxConstraints = new GridBagConstraints();
+        checkboxConstraints.gridx = 0;
+        checkboxConstraints.gridy = row;
+        checkboxConstraints.gridwidth = 2;
+        checkboxConstraints.anchor = GridBagConstraints.WEST;
+        checkboxConstraints.insets = JBUI.insets(8, 0, 4, 0);
+        panel.add(defaultCheckbox, checkboxConstraints);
 
         return panel;
     }
@@ -148,28 +206,30 @@ public class SavedCredentialDialog extends DialogWrapper {
      * Adds a form row with a label and a field to the specified panel.
      *
      * @param panel    the panel to add the row to
-     * @param labelGbc the grid bag constraints for the label
-     * @param fieldGbc the grid bag constraints for the field
+     * @param labelConstraints the grid bag constraints for the label
+     * @param fieldConstraints the grid bag constraints for the field
      * @param row      the row index
      * @param text     the text for the label
      * @param field    the field component
+     * @return the label and the field, so the caller can show or hide the whole row
      */
-    private void addFormRow(JPanel panel, GridBagConstraints labelGbc, GridBagConstraints fieldGbc,
-                            int row, String text, JComponent field) {
-        labelGbc.gridy = row;
-        panel.add(new JLabel(text), labelGbc);
-        fieldGbc.gridy = row;
-        panel.add(field, fieldGbc);
+    private java.util.List<JComponent> addFormRow(JPanel panel, GridBagConstraints labelConstraints, GridBagConstraints fieldConstraints,
+                                                  int row, String text, JComponent field) {
+        JLabel label = new JLabel(text);
+        labelConstraints.gridy = row;
+        panel.add(label, labelConstraints);
+        fieldConstraints.gridy = row;
+        panel.add(field, fieldConstraints);
+        return java.util.List.of(label, field);
     }
 
     /**
      * Updates the visibility of authentication fields based on the selected authentication type.
      */
-    private void updateAuthFields() {
-        boolean isBasic = basicAuthButton.isSelected();
-        usernameField.setVisible(isBasic);
-        passwordField.setVisible(isBasic);
-        sessionIdField.setVisible(!isBasic);
+    private void updateAuthenticationFields() {
+        basicRows.forEach(component -> component.setVisible(basicAuthenticationButton.isSelected()));
+        sessionRows.forEach(component -> component.setVisible(sessionAuthenticationButton.isSelected()));
+        apiTokenRows.forEach(component -> component.setVisible(apiTokenAuthenticationButton.isSelected()));
         JPanel content = (JPanel) getContentPane();
         if (content != null) {
             content.revalidate();
@@ -187,8 +247,13 @@ public class SavedCredentialDialog extends DialogWrapper {
         JLabel toggleIcon = new JLabel(AllIcons.Actions.Show);
         toggleIcon.setCursor(new Cursor(Cursor.HAND_CURSOR));
         toggleIcon.addMouseListener(new java.awt.event.MouseAdapter() {
+            /**
+             * Switches the field between showing and masking its characters.
+             *
+             * @param event the mouse click on the toggle icon
+             */
             @Override
-            public void mouseClicked(java.awt.event.MouseEvent e) {
+            public void mouseClicked(java.awt.event.MouseEvent event) {
                 field.setEchoChar(field.getEchoChar() == 0 ? defaultEchoChar : (char) 0);
                 toggleIcon.repaint();
             }
@@ -198,12 +263,17 @@ public class SavedCredentialDialog extends DialogWrapper {
         field.setLayout(null);
         field.add(toggleIcon);
         field.addComponentListener(new java.awt.event.ComponentAdapter() {
+            /**
+             * Keeps the toggle icon vertically centered at the right edge of the field.
+             *
+             * @param event the resize event of the password field
+             */
             @Override
-            public void componentResized(java.awt.event.ComponentEvent e) {
-                Dimension ps = toggleIcon.getPreferredSize();
-                int w = ps.width > 0 ? ps.width : 16;
-                int h = ps.height > 0 ? ps.height : 16;
-                toggleIcon.setBounds(field.getWidth() - w - 10, (field.getHeight() - h) / 2, w, h);
+            public void componentResized(java.awt.event.ComponentEvent event) {
+                Dimension preferredSize = toggleIcon.getPreferredSize();
+                int iconWidth = preferredSize.width > 0 ? preferredSize.width : 16;
+                int iconHeight = preferredSize.height > 0 ? preferredSize.height : 16;
+                toggleIcon.setBounds(field.getWidth() - iconWidth - 10, (field.getHeight() - iconHeight) / 2, iconWidth, iconHeight);
             }
         });
     }
@@ -221,40 +291,38 @@ public class SavedCredentialDialog extends DialogWrapper {
         if (dnsField.getText().trim().isEmpty()) {
             return new ValidationInfo("Vault DNS is required", dnsField);
         }
-        if (basicAuthButton.isSelected() && usernameField.getText().trim().isEmpty()) {
+        if (basicAuthenticationButton.isSelected() && usernameField.getText().trim().isEmpty()) {
             return new ValidationInfo("Username is required", usernameField);
+        }
+        if (apiTokenAuthenticationButton.isSelected()) {
+            String apiToken = String.copyValueOf(apiTokenField.getPassword());
+            if (!apiToken.isBlank() && !ApiAccessTokens.isApiAccessToken(apiToken)) {
+                return new ValidationInfo("API access tokens start with " + ApiAccessTokens.TOKEN_PREFIX, apiTokenField);
+            }
+            try {
+                ApiAccessTokens.parseExpirationDate(apiTokenExpirationField.getText());
+            } catch (DateTimeException invalidDate) {
+                return new ValidationInfo("Enter the expiration date as YYYY-MM-DD, or leave it blank", apiTokenExpirationField);
+            }
         }
         return null;
     }
 
     /**
-     * Performs the OK action, saving the credential data and closing the dialog.
+     * Performs the OK action: copies the form into the credential object and closes the dialog. The secret is
+     * left for the caller to store.
      */
     @Override
     protected void doOKAction() {
         credential.label = labelField.getText().trim();
         credential.vaultDNS = dnsField.getText().trim();
         credential.username = usernameField.getText().trim();
-        credential.authenticationType = basicAuthButton.isSelected()
-                ? Vault.AuthenticationType.BASIC
-                : Vault.AuthenticationType.SESSION_ID;
+        credential.authenticationType = getSelectedAuthenticationType();
         credential.isDefault = defaultCheckbox.isSelected();
-
-        String password = String.copyValueOf(passwordField.getPassword());
-        String sessionId = String.copyValueOf(sessionIdField.getPassword());
-
-        ApplicationManager.getApplication().executeOnPooledThread(() -> {
-            if (credential.authenticationType == Vault.AuthenticationType.BASIC) {
-                if (!password.isEmpty()) {
-                    VaultCredentialManager.setUsernamePasswordById(credential.id, credential.username, password);
-                }
-            } else {
-                if (!sessionId.isEmpty()) {
-                    VaultCredentialManager.setSessionIdById(credential.id, sessionId);
-                }
-            }
-        });
-
+        if (credential.authenticationType == Vault.AuthenticationType.API_TOKEN) {
+            credential.apiTokenName = apiTokenNameField.getText().trim();
+            credential.apiTokenExpirationDate = apiTokenExpirationField.getText().trim();
+        }
         super.doOKAction();
     }
 
@@ -306,5 +374,42 @@ public class SavedCredentialDialog extends DialogWrapper {
      */
     public String getPlaintextSessionId() {
         return String.copyValueOf(sessionIdField.getPassword());
+    }
+
+    /**
+     * Gets the API access token from the token field, with the {@code Bearer} prefix added when missing.
+     *
+     * @return the token as an {@code Authorization} header value, or an empty string when the field is blank
+     */
+    public String getPlaintextApiToken() {
+        return ApiAccessTokens.toAuthorizationValue(String.copyValueOf(apiTokenField.getPassword()));
+    }
+
+    /**
+     * Gets the secret that matches the selected authentication type.
+     *
+     * @return the password, session ID, or API access token; an empty string when its field is blank
+     */
+    public String getPlaintextSecret() {
+        Vault.AuthenticationType authenticationType = getSelectedAuthenticationType();
+        if (authenticationType == Vault.AuthenticationType.API_TOKEN) {
+            return getPlaintextApiToken();
+        }
+        if (authenticationType == Vault.AuthenticationType.SESSION_ID) {
+            return getPlaintextSessionId();
+        }
+        return getPlaintextPassword();
+    }
+
+    /**
+     * Gets the authentication type chosen with the radio buttons.
+     *
+     * @return the selected authentication type
+     */
+    private Vault.AuthenticationType getSelectedAuthenticationType() {
+        if (apiTokenAuthenticationButton.isSelected()) {
+            return Vault.AuthenticationType.API_TOKEN;
+        }
+        return sessionAuthenticationButton.isSelected() ? Vault.AuthenticationType.SESSION_ID : Vault.AuthenticationType.BASIC;
     }
 }

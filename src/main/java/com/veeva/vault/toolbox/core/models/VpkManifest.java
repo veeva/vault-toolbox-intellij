@@ -19,7 +19,7 @@ public class VpkManifest {
 
 	/** The standard file name for a Vault package manifest. */
 	@JsonIgnore
-	public static final String VAULTPACKAGE_FILENAME = "vaultpackage.xml";
+	public static final String VAULT_PACKAGE_FILENAME = "vaultpackage.xml";
 
 	@JacksonXmlProperty(isAttribute = true)
 	private String xmlns = "https://veevavault.com/";
@@ -53,6 +53,11 @@ public class VpkManifest {
 
 		private final String value;
 
+		/**
+		 * Creates a package type.
+		 *
+		 * @param value the string value written to the manifest XML
+		 */
 		PackageType(String value) {
 			this.value = value;
 		}
@@ -231,8 +236,8 @@ public class VpkManifest {
 			XmlMapper xmlMapper = new XmlMapper();
 			xmlMapper.enable(SerializationFeature.INDENT_OUTPUT);
 			xmlMapper.writeValue(file, this);
-		} catch (Exception e) {
-			org.slf4j.LoggerFactory.getLogger(VpkManifest.class).error(e.getMessage(), e);
+		} catch (Exception writeFailure) {
+			org.slf4j.LoggerFactory.getLogger(VpkManifest.class).error(writeFailure.getMessage(), writeFailure);
 		}
 	}
 }

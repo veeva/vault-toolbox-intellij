@@ -1,6 +1,7 @@
 package com.veeva.vault.toolbox.intellij.listeners;
 
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileManagerListener;
 import com.intellij.openapi.vfs.newvfs.BulkFileListener;
@@ -44,7 +45,9 @@ public class ToolboxFileListener implements VirtualFileManagerListener, BulkFile
 
 	/**
 	 * Processes the supplied batch of file events after they have been applied to the virtual file system.
-	 * If the Toolbox settings file has been deleted, the project is unlinked from Toolbox.
+	 * If the Toolbox settings file has been deleted, the project is unlinked from Toolbox. Paths are compared
+	 * in system-independent form, because {@link VirtualFile#getPath()} always uses forward slashes while
+	 * {@link java.io.File#getPath()} uses backslashes on Windows.
 	 *
 	 * @param events the file events that have just occurred.
 	 */
@@ -56,13 +59,13 @@ public class ToolboxFileListener implements VirtualFileManagerListener, BulkFile
 				return;
 			}
 
-			String settingsPath = toolboxProject.getSettingsFile().getPath();
+			String settingsPath = FileUtil.toSystemIndependentName(toolboxProject.getSettingsFile().getPath());
 			for (VFileEvent event : events) {
 				VirtualFile eventFile = event.getFile();
 				if (eventFile == null || eventFile.exists()) {
 					continue;
 				}
-				if (eventFile.getPath().equals(settingsPath)) {
+				if (FileUtil.toSystemIndependentName(eventFile.getPath()).equals(settingsPath)) {
 					logger.debug("Toolbox settings file deleted; unlinking project");
 					toolboxProject.unlinkProject();
 				}
@@ -70,8 +73,8 @@ public class ToolboxFileListener implements VirtualFileManagerListener, BulkFile
 
 			BulkFileListener.super.after(events);
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 }

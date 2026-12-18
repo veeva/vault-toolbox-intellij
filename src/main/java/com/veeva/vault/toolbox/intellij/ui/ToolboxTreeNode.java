@@ -83,6 +83,11 @@ public class ToolboxTreeNode extends DefaultMutableTreeNode {
 		return text;
 	}
 
+	/**
+	 * Returns the display text so the tree renders the node by its label.
+	 *
+	 * @return The display text for this node.
+	 */
 	@Override
 	public String toString() {
 		return text;

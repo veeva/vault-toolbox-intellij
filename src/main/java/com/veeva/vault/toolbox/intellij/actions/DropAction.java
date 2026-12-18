@@ -5,6 +5,7 @@ import com.intellij.openapi.actionSystem.CommonDataKeys;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.PsiJavaFile;
 import com.veeva.vault.toolbox.intellij.language.MdlFile;
+import com.veeva.vault.toolbox.intellij.project.ToolboxProject;
 import com.veeva.vault.toolbox.intellij.tasks.DropMdlTask;
 import com.veeva.vault.toolbox.intellij.tasks.DropSdkTask;
 import org.jetbrains.annotations.NotNull;
@@ -25,8 +26,8 @@ public class DropAction extends ToolboxAction {
 	 */
 	@Override
 	public void actionPerformed(@NotNull AnActionEvent anActionEvent) {
-		super.actionPerformed(anActionEvent);
 		try {
+			ToolboxProject toolboxProject = toolboxProjectOf(anActionEvent);
 			PsiFile psiFile = anActionEvent.getData(CommonDataKeys.PSI_FILE);
 			if (psiFile != null && toolboxProject != null && toolboxProject.prepareRequest()) {
 				logger.debug("Dropping file: {}", psiFile.getVirtualFile().getPath());
@@ -38,8 +39,8 @@ public class DropAction extends ToolboxAction {
 				}
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 
@@ -52,18 +53,19 @@ public class DropAction extends ToolboxAction {
 	public void update(@NotNull AnActionEvent anActionEvent) {
 		super.update(anActionEvent);
 		try {
+			boolean isAvailable = false;
+			ToolboxProject toolboxProject = toolboxProjectOf(anActionEvent);
 			PsiFile psiFile = anActionEvent.getData(CommonDataKeys.PSI_FILE);
 			if (psiFile != null && toolboxProject != null && toolboxProject.isToolboxEnabled()) {
 				if (psiFile instanceof PsiJavaFile || psiFile instanceof MdlFile) {
-					isEnabled = true;
-					isVisible = true;
+					isAvailable = true;
 				}
 			}
-			anActionEvent.getPresentation().setEnabled(isEnabled);
-			anActionEvent.getPresentation().setVisible(isVisible);
+			anActionEvent.getPresentation().setEnabled(isAvailable);
+			anActionEvent.getPresentation().setVisible(isAvailable);
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 

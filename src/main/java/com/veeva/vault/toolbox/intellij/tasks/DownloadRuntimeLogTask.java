@@ -8,7 +8,6 @@ import com.veeva.vault.toolbox.core.logs.sdk.SdkRuntimeLog;
 import com.veeva.vault.toolbox.core.utils.FileIO;
 import com.veeva.vault.toolbox.intellij.ui.Message;
 import com.veeva.vault.vapil.api.model.response.VaultResponse;
-import com.veeva.vault.vapil.api.request.AuthenticationRequest;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
@@ -68,9 +67,7 @@ public class DownloadRuntimeLogTask extends ToolboxTask {
     @Override
     public void run(@NotNull ProgressIndicator indicator) {
         try {
-            VaultResponse authCheck = toolboxProject.getVaultClient()
-                    .newRequest(AuthenticationRequest.class)
-                    .sessionKeepAlive();
+            VaultResponse authCheck = toolboxProject.verifyConnection();
 
             if (toolboxProject.handleSessionExpiration(authCheck)) {
                 return;
@@ -85,11 +82,11 @@ public class DownloadRuntimeLogTask extends ToolboxTask {
             organizeFilesByDate(outputDirectory);
             isSuccess = true;
         }
-        catch (Exception e) {
-            if (toolboxProject.handleSessionExpiration(e)) {
+        catch (Exception downloadFailure) {
+            if (toolboxProject.handleSessionExpiration(downloadFailure)) {
                 return;
             }
-            logger.error(e.getMessage(), e);
+            logger.error(downloadFailure.getMessage(), downloadFailure);
         }
     }
 
@@ -147,11 +144,11 @@ public class DownloadRuntimeLogTask extends ToolboxTask {
             if (onComplete != null) {
                 onComplete.run();
             }
-            VirtualFile vOutputDir = VfsUtil.findFileByIoFile(outputDirectory, true);
-            selectInProjectView(vOutputDir);
+            VirtualFile virtualOutputDirectory = VfsUtil.findFileByIoFile(outputDirectory, true);
+            selectInProjectView(virtualOutputDirectory);
         }
-        catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        catch (Exception completionFailure) {
+            logger.error(completionFailure.getMessage(), completionFailure);
         }
     }
 }

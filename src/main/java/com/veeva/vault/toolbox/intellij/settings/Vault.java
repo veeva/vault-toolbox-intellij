@@ -10,18 +10,35 @@ public class Vault {
 	private boolean active;
 	private boolean saveSecret;
 	private String vaultDNS;
+	private String apiVersion;
 
 	/**
 	 * Authentication mechanisms supported when connecting to a Vault instance.
 	 */
 	public enum AuthenticationType {
-		BASIC("BASIC"),
-		SESSION_ID("SESSION_ID");
+		BASIC("BASIC", "Basic"),
+		SESSION_ID("SESSION_ID", "Session"),
+		API_TOKEN("API_TOKEN", "API Token");
 
 		private final String typeName;
+		private final String displayName;
 
-		AuthenticationType(String typeName) {
+		/**
+		 * Creates an authentication type.
+		 *
+		 * @param typeName    the canonical name stored in settings
+		 * @param displayName the short name shown in tabs, radio buttons and tables
+		 */
+		AuthenticationType(String typeName, String displayName) {
 			this.typeName = typeName;
+			this.displayName = displayName;
+		}
+
+		/**
+		 * @return the short name shown to the user, such as {@code Basic}, {@code Session} or {@code API Token}
+		 */
+		public String getDisplayName() {
+			return displayName;
 		}
 
 		/**
@@ -32,6 +49,9 @@ public class Vault {
 		}
 	}
 
+	/**
+	 * Creates an empty Vault profile, used by the settings serializer before it fills in the fields.
+	 */
 	public Vault() {
 	}
 
@@ -57,6 +77,11 @@ public class Vault {
 		return active;
 	}
 
+	/**
+	 * Marks this profile as the active one, or clears that mark.
+	 *
+	 * @param active {@code true} to make this the currently active Vault profile
+	 */
 	public void setActive(boolean active) {
 		this.active = active;
 	}
@@ -68,6 +93,11 @@ public class Vault {
 		return saveSecret;
 	}
 
+	/**
+	 * Sets whether the credential secret should be persisted for this profile.
+	 *
+	 * @param saveSecret {@code true} to persist the credential secret
+	 */
 	public void setSaveSecret(boolean saveSecret) {
 		this.saveSecret = saveSecret;
 	}
@@ -79,6 +109,11 @@ public class Vault {
 		return authenticationType;
 	}
 
+	/**
+	 * Sets the authentication mechanism for this profile.
+	 *
+	 * @param authenticationType the authentication mechanism to use when connecting
+	 */
 	public void setAuthenticationType(AuthenticationType authenticationType) {
 		this.authenticationType = authenticationType;
 	}
@@ -90,7 +125,29 @@ public class Vault {
 		return vaultDNS;
 	}
 
+	/**
+	 * Sets the Vault DNS this profile connects to.
+	 *
+	 * @param vaultDNS the Vault DNS, such as {@code myvault.veevavault.com}
+	 */
 	public void setVaultDNS(String vaultDNS) {
 		this.vaultDNS = vaultDNS;
+	}
+
+	/**
+	 * @return the Vault API version chosen for this Vault in this project, such as {@code v26.3}, or {@code null}
+	 *         to use VAPIL's version
+	 */
+	public String getApiVersion() {
+		return apiVersion;
+	}
+
+	/**
+	 * Sets the Vault API version requests to this Vault use in this project.
+	 *
+	 * @param apiVersion the version, such as {@code v26.3}, or {@code null} to use VAPIL's version
+	 */
+	public void setApiVersion(String apiVersion) {
+		this.apiVersion = apiVersion;
 	}
 }

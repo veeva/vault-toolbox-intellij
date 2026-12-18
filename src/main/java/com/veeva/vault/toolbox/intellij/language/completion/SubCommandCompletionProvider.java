@@ -14,6 +14,7 @@ import java.util.List;
 class SubCommandCompletionProvider extends CompletionProvider<CompletionParameters> {
     private static final List<String> SUB_COMMANDS = List.of("ADD", "MODIFY", "DROP", "RENAME");
 
+    /** Adds each MDL sub-command as a case-insensitive suggestion. */
     @Override
     protected void addCompletions(
             @NotNull CompletionParameters completionParameters,

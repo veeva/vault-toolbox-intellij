@@ -1,0 +1,13 @@
+<VaultPackage xmlns="https://veevavault.com/">
+  <name>OrderedGoldenPackage</name>
+  <source>
+    <vault>999</vault>
+    <author>golden-author</author>
+  </source>
+  <packagetype>migration__v</packagetype>
+  <summary>Golden fixture summary</summary>
+  <description>Golden fixture package (ordered)</description>
+  <javasdk>
+    <deployment_option>incremental</deployment_option>
+  </javasdk>
+</VaultPackage>

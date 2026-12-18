@@ -12,10 +12,16 @@ import org.jetbrains.annotations.NotNull;
  */
 public class MdlTokenType extends IElementType {
 
+    /**
+     * Creates an MDL token type.
+     *
+     * @param debugName the name shown for this token type in PSI viewers and debug output
+     */
     public MdlTokenType(@NotNull @NonNls String debugName) {
         super(debugName, MdlLanguage.INSTANCE);
     }
 
+    /** Returns the debug name prefixed with {@code MdlTokenType.}. */
     @Override
     public String toString() {
         return "MdlTokenType." + super.toString();

@@ -3,6 +3,7 @@ package com.veeva.vault.toolbox.intellij.tasks;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.project.Project;
 import com.intellij.psi.PsiFile;
+import com.veeva.vault.toolbox.intellij.metadata.MetadataService;
 import com.veeva.vault.toolbox.intellij.services.Deploy;
 import com.veeva.vault.toolbox.intellij.ui.Message;
 import com.veeva.vault.vapil.api.model.response.VaultResponse;
@@ -113,8 +114,8 @@ public class DropMdlTask extends ToolboxTask {
 				logger.debug("drop results = " + vaultResponse.getResponseStatus());
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 
@@ -145,20 +146,23 @@ public class DropMdlTask extends ToolboxTask {
 	}
 
 	/**
-	 * Displays the results of the drop operation in a UI message on the EDT.
+	 * Reloads the cached Vault metadata, so the dropped component disappears from the Query
+	 * Builder, Schema Explorer, and completion, then displays the results of the drop operation in
+	 * a UI message on the EDT.
 	 */
 	@Override
 	public void onSuccess() {
 		super.onSuccess();
 		try {
 			if (toolboxProject != null && vaultResponse != null) {
+				MetadataService.getInstance(toolboxProject.getProject()).onVaultConfigurationChanged();
 				Message message = toolboxProject.newMessage();
 				message.setTitle("Drop: " + psiFile.getName());
 				Deploy.showResults(vaultResponse, message);
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 }

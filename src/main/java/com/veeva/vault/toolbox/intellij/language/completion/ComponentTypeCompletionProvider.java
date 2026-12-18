@@ -15,6 +15,7 @@ import java.util.List;
 class ComponentTypeCompletionProvider extends CompletionProvider<CompletionParameters> {
     private static final List<String> COMPONENT_TYPES = List.of("Permissionset", "Workflow", "Object");
 
+    /** Adds each supported component type as a suggestion. */
     @Override
     protected void addCompletions(
             @NotNull CompletionParameters completionParameters,

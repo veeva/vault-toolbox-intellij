@@ -11,6 +11,12 @@ public final class SchemaExplorerService {
 
     private SchemaExplorerPanel panel;
 
+    /**
+     * Returns the Schema Explorer service registered for the given project.
+     *
+     * @param project the project whose service to look up
+     * @return the project's Schema Explorer service
+     */
     public static SchemaExplorerService getInstance(Project project) {
         return project.getService(SchemaExplorerService.class);
     }

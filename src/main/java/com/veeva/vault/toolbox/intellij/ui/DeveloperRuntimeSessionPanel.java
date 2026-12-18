@@ -8,7 +8,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ModalityState;
-import com.intellij.openapi.ui.Messages;
+import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.wm.ToolWindow;
@@ -60,13 +60,20 @@ public class DeveloperRuntimeSessionPanel extends AbstractDeveloperSessionPanel<
         setupIconRenderer();
 
         MouseAdapter localMouseAdapter = new MouseAdapter() {
+            /**
+             * Opens a downloaded log date folder: a single click on the View icon or a double click
+             * elsewhere on the row opens it in the file viewer, and a single click on the Locate icon
+             * selects it in the Project view.
+             *
+             * @param mouseEvent The mouse click event on the session table.
+             */
             @Override
-            public void mouseClicked(MouseEvent e) {
-                int row = sessionTable.rowAtPoint(e.getPoint());
-                int col = sessionTable.columnAtPoint(e.getPoint());
+            public void mouseClicked(MouseEvent mouseEvent) {
+                int row = sessionTable.rowAtPoint(mouseEvent.getPoint());
+                int column = sessionTable.columnAtPoint(mouseEvent.getPoint());
 
-                if (row >= 0 && col >= 0) {
-                    String colName = sessionTable.getColumnName(col);
+                if (row >= 0 && column >= 0) {
+                    String columnName = sessionTable.getColumnName(column);
                     DeveloperLogItem<SdkRuntimeSession> item = allItems.get(sessionTable.convertRowIndexToModel(row));
 
                     if (item.isLocal()) {
@@ -74,18 +81,18 @@ public class DeveloperRuntimeSessionPanel extends AbstractDeveloperSessionPanel<
                         File dateDir = new File(vaultLogsDir, item.getItem().getLogDate());
 
                         if (dateDir.exists()) {
-                            boolean isActionIcon = "View".equals(colName) || "Locate".equals(colName);
+                            boolean isActionIcon = "View".equals(columnName) || "Locate".equals(columnName);
 
-                            if ((isActionIcon && e.getClickCount() == 1) || (!isActionIcon && e.getClickCount() == 2)) {
-                                if ("Locate".equals(colName)) {
-                                    VirtualFile vFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(dateDir);
-                                    if (vFile != null) {
+                            if ((isActionIcon && mouseEvent.getClickCount() == 1) || (!isActionIcon && mouseEvent.getClickCount() == 2)) {
+                                if ("Locate".equals(columnName)) {
+                                    VirtualFile virtualFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(dateDir);
+                                    if (virtualFile != null) {
                                         ApplicationManager.getApplication().invokeLater(() -> {
                                             ToolWindow projectViewToolWindow = ToolWindowManager.getInstance(toolboxProject.getProject())
                                                     .getToolWindow(ToolWindowId.PROJECT_VIEW);
 
                                             if (projectViewToolWindow != null) {
-                                                Runnable selectFile = () -> ProjectView.getInstance(toolboxProject.getProject()).select(null, vFile, false);
+                                                Runnable selectFile = () -> ProjectView.getInstance(toolboxProject.getProject()).select(null, virtualFile, false);
 
                                                 if (!projectViewToolWindow.isVisible()) {
                                                     projectViewToolWindow.show(selectFile);
@@ -104,14 +111,19 @@ public class DeveloperRuntimeSessionPanel extends AbstractDeveloperSessionPanel<
                 }
             }
 
+            /**
+             * Shows a hand cursor while hovering over a View or Locate icon, and the default cursor elsewhere.
+             *
+             * @param mouseEvent The mouse move event on the session table.
+             */
             @Override
-            public void mouseMoved(MouseEvent e) {
-                int row = sessionTable.rowAtPoint(e.getPoint());
-                int col = sessionTable.columnAtPoint(e.getPoint());
-                if (row >= 0 && col >= 0) {
-                    String colName = sessionTable.getColumnName(col);
-                    if ("View".equals(colName) || "Locate".equals(colName)) {
-                        Object value = sessionTable.getValueAt(row, col);
+            public void mouseMoved(MouseEvent mouseEvent) {
+                int row = sessionTable.rowAtPoint(mouseEvent.getPoint());
+                int column = sessionTable.columnAtPoint(mouseEvent.getPoint());
+                if (row >= 0 && column >= 0) {
+                    String columnName = sessionTable.getColumnName(column);
+                    if ("View".equals(columnName) || "Locate".equals(columnName)) {
+                        Object value = sessionTable.getValueAt(row, column);
                         if (value != null) {
                             sessionTable.setCursor(new Cursor(Cursor.HAND_CURSOR));
                             return;
@@ -132,21 +144,21 @@ public class DeveloperRuntimeSessionPanel extends AbstractDeveloperSessionPanel<
     private void setupIconRenderer() {
         TableCellRenderer defaultIconRenderer = sessionTable.getDefaultRenderer(Icon.class);
 
-        TableCellRenderer clickableIconRenderer = (tbl, value, isSelected, hasFocus, row, column) -> {
-            Component c = defaultIconRenderer.getTableCellRendererComponent(tbl, value, isSelected, hasFocus, row, column);
-            if (c instanceof JComponent) {
-                String colName = sessionTable.getColumnName(column);
+        TableCellRenderer clickableIconRenderer = (table, value, isSelected, hasFocus, row, column) -> {
+            Component component = defaultIconRenderer.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+            if (component instanceof JComponent) {
+                String columnName = sessionTable.getColumnName(column);
                 if (value != null) {
-                    if ("View".equals(colName)) {
-                        ((JComponent) c).setToolTipText("Double-click to open in File Viewer");
-                    } else if ("Locate".equals(colName)) {
-                        ((JComponent) c).setToolTipText("Double-click to locate in Project Tree");
+                    if ("View".equals(columnName)) {
+                        ((JComponent) component).setToolTipText("Open in File Viewer");
+                    } else if ("Locate".equals(columnName)) {
+                        ((JComponent) component).setToolTipText("Locate in Project Tree");
                     }
                 } else {
-                    ((JComponent) c).setToolTipText(null);
+                    ((JComponent) component).setToolTipText(null);
                 }
             }
-            return c;
+            return component;
         };
 
         sessionTable.getColumnModel().getColumn(1).setCellRenderer(clickableIconRenderer);
@@ -154,15 +166,20 @@ public class DeveloperRuntimeSessionPanel extends AbstractDeveloperSessionPanel<
     }
 
     /**
-     * Gets the column names for the SDK Runtime session table.
+     * Returns the logs subdirectory that holds runtime logs.
      *
-     * @return An array of column names.
+     * @return {@code "runtime"}.
      */
     @Override
     protected String getLogTypeSubdir() {
         return "runtime";
     }
 
+    /**
+     * Gets the column names for the SDK Runtime session table.
+     *
+     * @return An array of column names.
+     */
     @Override
     protected String[] getColumnNames() {
         return new String[]{"Select", "View", "Locate", "SDK Date"};
@@ -178,46 +195,76 @@ public class DeveloperRuntimeSessionPanel extends AbstractDeveloperSessionPanel<
         DefaultActionGroup actionGroup = new DefaultActionGroup();
 
         actionGroup.add(new AnAction("Download Log", "Download Runtime usage logs for selected dates", AllIcons.Actions.Download) {
+            /**
+             * Downloads the runtime logs for the checked dates.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 downloadSelectedLogs();
             }
 
+            /**
+             * Enables the action only when at least one checked date is available in Vault.
+             *
+             * @param actionEvent The action event whose presentation is updated.
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent actionEvent) {
                 List<DeveloperLogItem<SdkRuntimeSession>> selected = getSelectedItems();
                 boolean canDownload = selected.stream().anyMatch(DeveloperLogItem::isInVault);
-                e.getPresentation().setEnabled(!selected.isEmpty() && canDownload);
+                actionEvent.getPresentation().setEnabled(!selected.isEmpty() && canDownload);
             }
         });
 
         actionGroup.addSeparator();
 
         actionGroup.add(new AnAction("Analyze Logs", "Analyze selected downloaded logs", AllIcons.Actions.IntentionBulb) {
+            /**
+             * Analyzes the CSV files of the checked, downloaded dates.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 analyzeSelectedLogs();
             }
 
+            /**
+             * Enables the action only when every checked date has been downloaded.
+             *
+             * @param actionEvent The action event whose presentation is updated.
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent actionEvent) {
                 List<DeveloperLogItem<SdkRuntimeSession>> selected = getSelectedItems();
                 boolean allLocal = selected.stream().allMatch(DeveloperLogItem::isLocal);
-                e.getPresentation().setEnabled(!selected.isEmpty() && allLocal);
+                actionEvent.getPresentation().setEnabled(!selected.isEmpty() && allLocal);
             }
         });
 
         actionGroup.add(new AnAction("Clear Local Files", "Delete selected session files from local drive", AllIcons.Actions.Cancel) {
+            /**
+             * Deletes the downloaded files of the checked dates after confirmation.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 deleteSelectedLocalSessions();
             }
 
+            /**
+             * Enables the action only when at least one checked date has been downloaded.
+             *
+             * @param actionEvent The action event whose presentation is updated.
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent actionEvent) {
                 List<DeveloperLogItem<SdkRuntimeSession>> selected = getSelectedItems();
                 boolean anyLocal = selected.stream().anyMatch(DeveloperLogItem::isLocal);
-                e.getPresentation().setEnabled(!selected.isEmpty() && anyLocal);
+                actionEvent.getPresentation().setEnabled(!selected.isEmpty() && anyLocal);
             }
         });
 
@@ -228,8 +275,13 @@ public class DeveloperRuntimeSessionPanel extends AbstractDeveloperSessionPanel<
         actionGroup.addSeparator();
 
         actionGroup.add(new AnAction("Refresh", "Refresh list", AllIcons.Actions.Refresh) {
+            /**
+             * Reloads the list of runtime log dates.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 loadData();
             }
         });
@@ -238,69 +290,71 @@ public class DeveloperRuntimeSessionPanel extends AbstractDeveloperSessionPanel<
     }
 
     /**
-     * Loads the data to be displayed in the panel.
+     * Loads the downloaded logs from disk and, when the selected Vault is the connected one, adds the last
+     * 30 days of logs available in Vault, then shows them newest first. Runs in the background; a newer load
+     * replaces this one's results, and a failed or canceled load keeps the rows already shown.
      */
     @Override
     public void loadData() {
-        new Thread(() -> {
-            try {
-                String selectedVaultId = getSelectedVaultId();
-                Map<String, DeveloperLogItem<SdkRuntimeSession>> itemMap = new HashMap<>();
-                File vaultLogsDir = new File(toolboxProject.getLogsDirectory(), "/runtime/" + selectedVaultId);
+        int generation = startLoad();
+        String selectedVaultId = getSelectedVaultId();
+        boolean onConnectedVault = isOnConnectedVault();
+        List<DeveloperLogItem<SdkRuntimeSession>> newItems = new ArrayList<>();
+        boolean[] loadCompleted = {false};
 
-                if (vaultLogsDir.exists()) {
-                    try {
-                        List<File> jsonFiles = FileIO.getFiles(vaultLogsDir, ".json");
-                        if (jsonFiles != null) {
-                            ObjectMapper mapper = new ObjectMapper();
-                            for (File jsonFile : jsonFiles) {
-                                try {
-                                    SdkRuntimeSession session = mapper.readValue(jsonFile, SdkRuntimeSession.class);
-                                    session.setFileName(jsonFile.getParentFile().getName());
-                                    itemMap.put(session.getLogDate(), new DeveloperLogItem<>(session, false, true));
-                                } catch (Exception ex) {
-                                    logger.error("Error reading JSON file: " + jsonFile.getName(), ex);
-                                }
+        runInBackground("Loading runtime logs", indicator -> {
+            Map<String, DeveloperLogItem<SdkRuntimeSession>> itemMap = new HashMap<>();
+            File vaultLogsDir = new File(toolboxProject.getLogsDirectory(), "/runtime/" + selectedVaultId);
+
+            if (vaultLogsDir.exists()) {
+                try {
+                    List<File> jsonFiles = FileIO.getFiles(vaultLogsDir, ".json");
+                    if (jsonFiles != null) {
+                        ObjectMapper mapper = new ObjectMapper();
+                        for (File jsonFile : jsonFiles) {
+                            indicator.checkCanceled();
+                            try {
+                                SdkRuntimeSession session = mapper.readValue(jsonFile, SdkRuntimeSession.class);
+                                session.setFileName(jsonFile.getParentFile().getName());
+                                itemMap.put(session.getLogDate(), new DeveloperLogItem<>(session, false, true));
+                            } catch (Exception readFailure) {
+                                logger.error("Error reading JSON file: " + jsonFile.getName(), readFailure);
                             }
                         }
-                    } catch (Exception ex) {
-                        logger.error("Error listing JSON files", ex);
                     }
+                } catch (ProcessCanceledException cancellation) {
+                    throw cancellation;
+                } catch (Exception listingFailure) {
+                    logger.error("Error listing JSON files", listingFailure);
                 }
-
-                if (isOnConnectedVault()) {
-                    LocalDate today = LocalDate.now(ZoneId.of("UTC"));
-                    for (int i = 0; i < 30; i++) {
-                        String dateStr = DateTimeFormatter.ofPattern("yyyy-MM-dd").format(today.minusDays(i));
-
-                        if (itemMap.containsKey(dateStr)) {
-                            itemMap.get(dateStr).setInVault(true);
-                        } else {
-                            SdkRuntimeSession vaultSession = new SdkRuntimeSession();
-                            vaultSession.setLogDate(dateStr);
-                            itemMap.put(dateStr, new DeveloperLogItem<>(vaultSession, true, false));
-                        }
-                    }
-                }
-
-                List<DeveloperLogItem<SdkRuntimeSession>> newItems = new ArrayList<>(itemMap.values());
-                newItems.sort((a, b) -> b.getItem().getLogDate().compareTo(a.getItem().getLogDate()));
-
-                SwingUtilities.invokeLater(() -> {
-                    allItems.clear();
-                    allItems.addAll(newItems);
-                    filterAndUpdateTable();
-
-                });
-
-            } catch (Exception e) {
-                logger.error("Error loading SDK Runtime sessions", e);
-                SwingUtilities.invokeLater(() -> {
-                    filterAndUpdateTable();
-
-                });
             }
-        }).start();
+
+            if (onConnectedVault) {
+                LocalDate today = LocalDate.now(ZoneId.of("UTC"));
+                for (int i = 0; i < 30; i++) {
+                    String dateString = DateTimeFormatter.ofPattern("yyyy-MM-dd").format(today.minusDays(i));
+
+                    if (itemMap.containsKey(dateString)) {
+                        itemMap.get(dateString).setInVault(true);
+                    } else {
+                        SdkRuntimeSession vaultSession = new SdkRuntimeSession();
+                        vaultSession.setLogDate(dateString);
+                        itemMap.put(dateString, new DeveloperLogItem<>(vaultSession, true, false));
+                    }
+                }
+            }
+
+            newItems.addAll(itemMap.values());
+            newItems.sort((first, second) -> second.getItem().getLogDate().compareTo(first.getItem().getLogDate()));
+            loadCompleted[0] = true;
+        }, () -> {
+            if (!isCurrentLoad(generation) || !loadCompleted[0]) {
+                return;
+            }
+            allItems.clear();
+            allItems.addAll(newItems);
+            filterAndUpdateTable();
+        });
     }
 
     /**
@@ -342,23 +396,19 @@ public class DeveloperRuntimeSessionPanel extends AbstractDeveloperSessionPanel<
             }
         }
 
-        if (requiresOverwriteConfirmation) {
-            int confirm = JOptionPane.showConfirmDialog(
-                    this,
-                    "One or more of the selected logs have already been downloaded.\nDo you want to re-download and overwrite the local files with the latest Vault data?",
-                    "Confirm Re-download",
-                    JOptionPane.YES_NO_OPTION,
-                    JOptionPane.WARNING_MESSAGE
-            );
-
-            if (confirm != JOptionPane.YES_OPTION) {
-                return;
-            }
+        if (requiresOverwriteConfirmation && !confirm("Download Logs Again",
+                "Some of the selected logs are already downloaded. Replace their files with the latest from Vault?",
+                "Download")) {
+            return;
         }
 
         if (minDate != null && maxDate != null) {
+            String completedText = minDate.equals(maxDate)
+                    ? "Runtime log for " + minDate + " downloaded"
+                    : "Runtime logs from " + minDate + " to " + maxDate + " downloaded";
             DownloadRuntimeLogTask task = new DownloadRuntimeLogTask(toolboxProject.getProject(), minDate, maxDate, () -> {
-                SwingUtilities.invokeLater(this::loadData);
+                showStatus(completedText, true);
+                loadData();
             });
             task.queue();
         }
@@ -385,15 +435,15 @@ public class DeveloperRuntimeSessionPanel extends AbstractDeveloperSessionPanel<
                         if (extractedCsvFiles != null && !extractedCsvFiles.isEmpty()) {
                             allCsvFiles.addAll(extractedCsvFiles);
                         }
-                    } catch (Exception e) {
-                        logger.error("Failed to find csv files in date directory: " + item.getItem().getLogDate(), e);
+                    } catch (Exception listingFailure) {
+                        logger.error("Failed to find csv files in date directory: " + item.getItem().getLogDate(), listingFailure);
                     }
                 }
             }
         }
 
         if (allCsvFiles.isEmpty()) {
-            Messages.showWarningDialog(toolboxProject.getProject(), "No CSV files found for the selected logs.", "Analysis Error");
+            showWarning("The selected logs have no downloaded CSV files to analyze. Download them first.");
             return;
         }
 
@@ -402,27 +452,33 @@ public class DeveloperRuntimeSessionPanel extends AbstractDeveloperSessionPanel<
     }
 
     /**
-     * Deletes local log directories for the selected sessions after user confirmation.
+     * Deletes the downloaded files of the selected logs after the user confirms, then reports how many were
+     * deleted, or which ones couldn't be.
      */
     private void deleteSelectedLocalSessions() {
-        List<DeveloperLogItem<SdkRuntimeSession>> selectedSessions = getSelectedItems();
-        if (selectedSessions.isEmpty()) return;
+        List<DeveloperLogItem<SdkRuntimeSession>> localLogs = new ArrayList<>();
+        for (DeveloperLogItem<SdkRuntimeSession> item : getSelectedItems()) {
+            if (item.isLocal()) {
+                localLogs.add(item);
+            }
+        }
+        if (localLogs.isEmpty()) return;
 
-        int confirm = JOptionPane.showConfirmDialog(this, "Are you sure you want to delete local files for " + selectedSessions.size() + " session(s)?", "Confirm Local Delete", JOptionPane.YES_NO_OPTION);
-        if (confirm != JOptionPane.YES_OPTION) return;
+        if (!confirm("Delete Downloaded Files",
+                "Delete the downloaded files of " + countOf(localLogs.size(), "log") + "?", "Delete")) {
+            return;
+        }
 
         File vaultLogsDir = new File(toolboxProject.getLogsDirectory(), "/runtime/" + getSelectedVaultId());
-
-        for (DeveloperLogItem<SdkRuntimeSession> item : selectedSessions) {
-            if (item.isLocal()) {
-                File dateDir = new File(vaultLogsDir, item.getItem().getLogDate());
-
-                if (dateDir.exists()) {
-                    try {
-                        FileUtils.deleteDirectory(dateDir);
-                    } catch (IOException e) {
-                        logger.error("Failed to delete log directory: " + dateDir.getAbsolutePath(), e);
-                    }
+        List<String> failures = new ArrayList<>();
+        for (DeveloperLogItem<SdkRuntimeSession> item : localLogs) {
+            File dateDir = new File(vaultLogsDir, item.getItem().getLogDate());
+            if (dateDir.exists()) {
+                try {
+                    FileUtils.deleteDirectory(dateDir);
+                } catch (IOException deleteFailure) {
+                    logger.error("Failed to delete log directory: " + dateDir.getAbsolutePath(), deleteFailure);
+                    failures.add(item.getItem().getLogDate() + ": " + FailureText.of(deleteFailure));
                 }
             }
         }
@@ -435,7 +491,33 @@ public class DeveloperRuntimeSessionPanel extends AbstractDeveloperSessionPanel<
         });
         toolboxProject.refresh();
 
-        JOptionPane.showMessageDialog(this, "Selected local files deleted.", "Info", JOptionPane.INFORMATION_MESSAGE);
+        if (failures.isEmpty()) {
+            showStatus("Downloaded files of " + countOf(localLogs.size(), "log") + " deleted", true);
+        } else {
+            showError("Couldn't delete the downloaded files of " + failures.size() + " of "
+                    + countOf(localLogs.size(), "log") + ":\n" + String.join("\n", failures));
+        }
         loadData();
+    }
+
+    /**
+     * Names this panel in dialog titles.
+     *
+     * @return "SDK Runtime Log"
+     */
+    @Override
+    protected String getFeatureName() {
+        return "SDK Runtime Log";
+    }
+
+    /**
+     * The text shown when the table has no logs, which happens for a Vault other than the connected one
+     * when none of its logs are downloaded.
+     *
+     * @return the empty table text, pointing to the ways logs get into this panel
+     */
+    @Override
+    protected String getEmptyTableText() {
+        return "No runtime logs. Connect to this Vault to download them, or use Import Logs";
     }
 }

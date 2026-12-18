@@ -1,7 +1,10 @@
 package com.veeva.vault.toolbox.intellij.ui;
 
 import com.intellij.icons.AllIcons;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.ui.DialogWrapper;
+import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.ui.ValidationInfo;
 import com.veeva.vault.toolbox.intellij.project.ToolboxProject;
 import com.veeva.vault.vapil.api.model.response.QueryResponse;
@@ -9,13 +12,16 @@ import com.veeva.vault.vapil.api.model.response.SdkDebugSessionCreateResponse;
 import com.veeva.vault.vapil.api.request.LogRequest;
 import com.veeva.vault.vapil.api.request.QueryRequest;
 import org.jetbrains.annotations.Nullable;
-import org.jdesktop.swingx.JXComboBox;
+import com.intellij.openapi.ui.ComboBox;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.swing.*;
 import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -26,10 +32,15 @@ import java.util.Set;
  * Allows users to specify the session name, targeted user, log level, and class filters.
  */
 public class CreateDebugSessionDialog extends DialogWrapper {
+    private static final Logger logger = LoggerFactory.getLogger(CreateDebugSessionDialog.class);
+    private static final String LOADING_USERS_TEXT = "Loading users";
+    private static final String USER_LOAD_FAILED_TEXT = "Couldn't load users";
     private final ToolboxProject toolboxProject;
+    private boolean usersLoaded = false;
+    private boolean userLoadFailed = false;
     private JTextField nameField;
-    private JXComboBox userComboBox;
-    private JXComboBox logLevelComboBox;
+    private ComboBox<String> userComboBox;
+    private ComboBox<String> logLevelComboBox;
     private DefaultListModel<String> classFiltersModel;
     private JList<String> classFiltersList;
     private Map<String, String> userMap = new HashMap<>();
@@ -57,49 +68,49 @@ public class CreateDebugSessionDialog extends DialogWrapper {
     protected JComponent createCenterPanel() {
         JPanel panel = new JPanel(new GridBagLayout());
         panel.setPreferredSize(new Dimension(500, 400));
-        GridBagConstraints gbc = new GridBagConstraints();
-        gbc.insets = new Insets(5, 5, 5, 5);
-        gbc.fill = GridBagConstraints.HORIZONTAL;
+        GridBagConstraints constraints = new GridBagConstraints();
+        constraints.insets = new Insets(5, 5, 5, 5);
+        constraints.fill = GridBagConstraints.HORIZONTAL;
 
-        gbc.gridx = 0;
-        gbc.gridy = 0;
-        panel.add(new JLabel("Name:"), gbc);
+        constraints.gridx = 0;
+        constraints.gridy = 0;
+        panel.add(new JLabel("Name:"), constraints);
 
-        gbc.gridx = 1;
-        gbc.weightx = 1.0;
+        constraints.gridx = 1;
+        constraints.weightx = 1.0;
         nameField = new JTextField();
-        panel.add(nameField, gbc);
+        panel.add(nameField, constraints);
 
-        gbc.gridx = 0;
-        gbc.gridy = 1;
-        gbc.weightx = 0.0;
-        panel.add(new JLabel("User:"), gbc);
+        constraints.gridx = 0;
+        constraints.gridy = 1;
+        constraints.weightx = 0.0;
+        panel.add(new JLabel("User:"), constraints);
 
-        gbc.gridx = 1;
-        gbc.weightx = 1.0;
-        userComboBox = new JXComboBox();
-        panel.add(userComboBox, gbc);
+        constraints.gridx = 1;
+        constraints.weightx = 1.0;
+        userComboBox = new ComboBox<>();
+        panel.add(userComboBox, constraints);
 
-        gbc.gridx = 0;
-        gbc.gridy = 2;
-        gbc.weightx = 0.0;
-        panel.add(new JLabel("Log Level:"), gbc);
+        constraints.gridx = 0;
+        constraints.gridy = 2;
+        constraints.weightx = 0.0;
+        panel.add(new JLabel("Log Level:"), constraints);
 
-        gbc.gridx = 1;
-        gbc.weightx = 1.0;
-        logLevelComboBox = new JXComboBox(new String[]{"ALL", "EXCEPTIONS", "ERROR", "WARNING", "INFO", "DEBUG"});
-        panel.add(logLevelComboBox, gbc);
+        constraints.gridx = 1;
+        constraints.weightx = 1.0;
+        logLevelComboBox = new ComboBox<>(new String[]{"ALL", "EXCEPTIONS", "ERROR", "WARNING", "INFO", "DEBUG"});
+        panel.add(logLevelComboBox, constraints);
 
-        gbc.gridx = 0;
-        gbc.gridy = 3;
-        gbc.weightx = 0.0;
-        gbc.anchor = GridBagConstraints.NORTH;
-        panel.add(new JLabel("Class Filters:"), gbc);
+        constraints.gridx = 0;
+        constraints.gridy = 3;
+        constraints.weightx = 0.0;
+        constraints.anchor = GridBagConstraints.NORTH;
+        panel.add(new JLabel("Class Filters:"), constraints);
 
-        gbc.gridx = 1;
-        gbc.weightx = 1.0;
-        gbc.fill = GridBagConstraints.BOTH;
-        gbc.weighty = 1.0;
+        constraints.gridx = 1;
+        constraints.weightx = 1.0;
+        constraints.fill = GridBagConstraints.BOTH;
+        constraints.weighty = 1.0;
 
         classFiltersModel = new DefaultListModel<>();
         classFiltersList = new JList<>(classFiltersModel);
@@ -112,14 +123,19 @@ public class CreateDebugSessionDialog extends DialogWrapper {
         JButton addButton = new JButton(AllIcons.General.Add);
         addButton.setToolTipText("Add Class Filter");
         addButton.addActionListener(new ActionListener() {
+            /**
+             * Asks for classes to add to the class filter list.
+             *
+             * @param actionEvent the button event
+             */
             @Override
-            public void actionPerformed(ActionEvent e) {
+            public void actionPerformed(ActionEvent actionEvent) {
                 ClassFilterDialog dialog = new ClassFilterDialog(toolboxProject);
                 if (dialog.showAndGet()) {
                     List<String> selected = dialog.getSelectedClasses();
-                    for (String cls : selected) {
-                        if (!classFiltersModel.contains(cls)) {
-                            classFiltersModel.addElement(cls);
+                    for (String className : selected) {
+                        if (!classFiltersModel.contains(className)) {
+                            classFiltersModel.addElement(className);
                         }
                     }
                 }
@@ -131,32 +147,77 @@ public class CreateDebugSessionDialog extends DialogWrapper {
         toolbar.add(addButton);
         listPanel.add(toolbar, BorderLayout.NORTH);
 
-        panel.add(listPanel, gbc);
+        panel.add(listPanel, constraints);
 
         return panel;
     }
 
     /**
-     * Loads the list of active users from the Vault in a background thread to populate the user dropdown.
+     * Loads the list of active users from Vault on a pooled thread to populate the user dropdown. While
+     * the users load, the dropdown is disabled and says so, and it says so too when loading failed.
      */
     private void loadUsers() {
-        new Thread(() -> {
-            if (toolboxProject.prepareRequest()) {
-                QueryRequest request = toolboxProject.getVaultClient().newRequest(QueryRequest.class);
-                QueryResponse response = request.query("SELECT id, username__sys FROM user__sys WHERE status__v = 'active__v'");
+        userComboBox.addItem(LOADING_USERS_TEXT);
+        userComboBox.setEnabled(false);
+        ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            Map<String, String> activeUsers = null;
+            try {
+                if (toolboxProject.prepareRequestFromBackground()) {
+                    activeUsers = queryActiveUsers();
+                }
+            } catch (Exception loadFailure) {
+                logger.error("Couldn't load active users", loadFailure);
+            }
+            Map<String, String> loadedUsers = activeUsers;
+            ApplicationManager.getApplication().invokeLater(() -> {
+                if (isDisposed()) {
+                    return;
+                }
+                userComboBox.removeAllItems();
+                if (loadedUsers == null) {
+                    userLoadFailed = true;
+                    userComboBox.addItem(USER_LOAD_FAILED_TEXT);
+                    return;
+                }
+                for (Map.Entry<String, String> activeUser : loadedUsers.entrySet()) {
+                    userComboBox.addItem(activeUser.getKey());
+                    userMap.put(activeUser.getKey(), activeUser.getValue());
+                }
+                usersLoaded = true;
+                userComboBox.setEnabled(true);
+            }, ModalityState.any());
+        });
+    }
 
-                if (response != null && !response.isFailure()) {
-                    SwingUtilities.invokeLater(() -> {
-                        for (QueryResponse.QueryResult result : response.getData()) {
-                            String username = result.getString("username__sys");
-                            String id = result.getString("id");
-                            userComboBox.addItem(username);
-                            userMap.put(username, id);
-                        }
-                    });
+    /**
+     * Queries every active user in Vault, following the result pages until the last one.
+     * Stops at the first failed page and keeps the users read so far.
+     *
+     * @return the active usernames mapped to their user IDs, in query order, or null when Vault didn't
+     *         return the first page
+     */
+    @Nullable
+    private Map<String, String> queryActiveUsers() {
+        Map<String, String> activeUsers = new LinkedHashMap<>();
+        QueryRequest request = toolboxProject.getVaultClient().newRequest(QueryRequest.class);
+        QueryResponse response = request.query("SELECT id, username__sys FROM user__sys WHERE status__v = 'active__v'");
+        if (toolboxProject.handleSessionExpiration(response) || response == null || response.isFailure()) {
+            return null;
+        }
+        while (response != null && !response.isFailure()) {
+            if (response.getData() != null) {
+                for (QueryResponse.QueryResult result : response.getData()) {
+                    activeUsers.put(result.getString("username__sys"), result.getString("id"));
                 }
             }
-        }).start();
+            QueryResponse.ResponseDetails details = response.getResponseDetails();
+            String nextPage = details != null ? details.getNextPage() : null;
+            if (nextPage == null) {
+                break;
+            }
+            response = request.queryByPage(nextPage);
+        }
+        return activeUsers;
     }
 
     /**
@@ -170,67 +231,106 @@ public class CreateDebugSessionDialog extends DialogWrapper {
         if (nameField.getText().trim().isEmpty()) {
             return new ValidationInfo("Name is required", nameField);
         }
-        if (userComboBox.getSelectedItem() == null) {
+        if (getUserId() == null) {
+            if (userLoadFailed) {
+                return new ValidationInfo("Couldn't load users from Vault. Close this dialog and open it again to retry", userComboBox);
+            }
+            if (!usersLoaded) {
+                return new ValidationInfo("Users are still loading", userComboBox);
+            }
             return new ValidationInfo("User is required", userComboBox);
         }
         return null;
     }
 
     /**
-     * Performs the creation of the SDK Debug Session on Vault.
-     * Extracts UI values on the main thread, then executes the API call on a background thread with visual feedback and validation.
+     * Creates the SDK Debug session in Vault. Reads the form on the UI thread, then calls Vault on a pooled
+     * thread with the OK button disabled. Closes the dialog only when the session was created; otherwise
+     * keeps it open and shows why creation failed.
      */
     @Override
     protected void doOKAction() {
-        if (getOKAction().isEnabled()) {
-            getOKAction().setEnabled(false);
-
-            String sessionName = getSessionName();
-            String userId = getUserId();
-            String logLevel = getLogLevel();
-            Set<String> classFilters = getClassFilters();
-
-            new Thread(() -> {
-                try {
-                    LogRequest request = toolboxProject.getVaultClient().newRequest(LogRequest.class);
-                    request.setLogLevel(logLevel);
-
-                    if (!classFilters.isEmpty()) {
-                        request.setClassFilters(classFilters);
-                    }
-
-                    SdkDebugSessionCreateResponse response = request.createDebugLog(sessionName, userId);
-
-                    SwingUtilities.invokeLater(() -> {
-                        getOKAction().setEnabled(true);
-                        if (response != null && !response.isFailure()) {
-                            JOptionPane.showMessageDialog(this.getContentPane(), "Session created successfully.", "Success", JOptionPane.INFORMATION_MESSAGE);
-                            super.doOKAction();
-                        } else {
-                            String errorMessage = "Unknown error";
-                            if (response != null) {
-                                if (response.getErrors() != null && !response.getErrors().isEmpty()) {
-                                    errorMessage = response.getErrors().get(0).getMessage();
-                                } else if (response.getResponseMessage() != null) {
-                                    errorMessage = response.getResponseMessage();
-                                }
-                            }
-                            JOptionPane.showMessageDialog(this.getContentPane(), "Failed to create session: " + errorMessage, "Error", JOptionPane.ERROR_MESSAGE);
-                        }
-                    });
-                } catch (Exception e) {
-                    SwingUtilities.invokeLater(() -> {
-                        getOKAction().setEnabled(true);
-                        JOptionPane.showMessageDialog(this.getContentPane(), "An error occurred while creating session.", "Error", JOptionPane.ERROR_MESSAGE);
-                    });
-                }
-            }).start();
+        if (!getOKAction().isEnabled()) {
+            return;
         }
+        getOKAction().setEnabled(false);
+
+        String sessionName = getSessionName();
+        String userId = getUserId();
+        String logLevel = getLogLevel();
+        Set<String> classFilters = getClassFilters();
+
+        ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            String failureMessage = null;
+            boolean sessionExpired = false;
+            try {
+                LogRequest request = toolboxProject.getVaultClient().newRequest(LogRequest.class);
+                request.setLogLevel(logLevel);
+
+                if (!classFilters.isEmpty()) {
+                    request.setClassFilters(classFilters);
+                }
+
+                SdkDebugSessionCreateResponse response = request.createDebugLog(sessionName, userId);
+                if (toolboxProject.handleSessionExpiration(response)) {
+                    sessionExpired = true;
+                } else if (response == null || response.isFailure()) {
+                    failureMessage = describeFailure(response);
+                }
+            } catch (Exception creationFailure) {
+                logger.error("Couldn't create the debug session " + sessionName, creationFailure);
+                if (toolboxProject.handleSessionExpiration(creationFailure)) {
+                    sessionExpired = true;
+                } else {
+                    failureMessage = FailureText.of(creationFailure);
+                }
+            }
+            String finalFailureMessage = failureMessage;
+            boolean finalSessionExpired = sessionExpired;
+            ApplicationManager.getApplication().invokeLater(() -> {
+                if (isDisposed()) {
+                    return;
+                }
+                getOKAction().setEnabled(true);
+                if (finalSessionExpired) {
+                    return;
+                }
+                if (finalFailureMessage != null) {
+                    Messages.showErrorDialog(getContentPanel(),
+                            "Couldn't create the debug session: " + finalFailureMessage, "Create SDK Debug Log Session");
+                    return;
+                }
+                super.doOKAction();
+            }, ModalityState.any());
+        });
+    }
+
+    /**
+     * Describes why Vault didn't create the session, preferring the first error Vault returned.
+     *
+     * @param response Vault's response, or null
+     * @return the reason to show the user
+     */
+    private static String describeFailure(@Nullable SdkDebugSessionCreateResponse response) {
+        if (response != null) {
+            if (response.getErrors() != null && !response.getErrors().isEmpty()) {
+                String errorMessage = response.getErrors().get(0).getMessage();
+                if (errorMessage != null && !errorMessage.isBlank()) {
+                    return errorMessage;
+                }
+            }
+            String responseMessage = response.getResponseMessage();
+            if (responseMessage != null && !responseMessage.isBlank()) {
+                return responseMessage;
+            }
+        }
+        return "Vault returned no details";
     }
 
     /**
      * Retrieves the session name entered by the user.
-     * * @return The session name.
+     *
+     * @return The session name.
      */
     public String getSessionName() {
         return nameField.getText().trim();
@@ -238,7 +338,8 @@ public class CreateDebugSessionDialog extends DialogWrapper {
 
     /**
      * Retrieves the Vault user ID corresponding to the selected username.
-     * * @return The Vault user ID.
+     *
+     * @return The Vault user ID.
      */
     public String getUserId() {
         String selectedUser = (String) userComboBox.getSelectedItem();
@@ -266,7 +367,8 @@ public class CreateDebugSessionDialog extends DialogWrapper {
 
     /**
      * Retrieves the set of class filters added to the session configuration.
-     * * @return A set of class filter strings.
+     *
+     * @return A set of class filter strings.
      */
     public Set<String> getClassFilters() {
         Set<String> filters = new HashSet<>();

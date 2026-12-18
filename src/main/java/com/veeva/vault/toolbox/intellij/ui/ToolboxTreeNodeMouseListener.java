@@ -27,20 +27,26 @@ public class ToolboxTreeNodeMouseListener extends MouseAdapter {
      */
     public ToolboxTreeNodeMouseListener(JTree tree) {
         this.tree = tree;
-        ActionListener actionListener = e -> {
+        ActionListener actionListener = timerEvent -> {
 			if (singleClick) {
-				singleClickHandler(e);
+				singleClickHandler(timerEvent);
 			} else {
-				doubleClickHandler(e);
+				doubleClickHandler(timerEvent);
 			}
 		};
         timer = new Timer(DOUBLE_CLICK_DELAY, actionListener);
         timer.setRepeats(false);
     }
 
+    /**
+     * Records whether the click was a single or a double click. A single click starts the
+     * delay timer so the node's single-click action runs only if no second click follows.
+     *
+     * @param mouseEvent The mouse click event.
+     */
     @Override
-    public void mouseClicked(MouseEvent e) {
-        if (e.getClickCount() == 1) {
+    public void mouseClicked(MouseEvent mouseEvent) {
+        if (mouseEvent.getClickCount() == 1) {
             singleClick = true;
             timer.start();
         } else {
@@ -51,9 +57,9 @@ public class ToolboxTreeNodeMouseListener extends MouseAdapter {
     /**
      * Handles the single-click event for a tree node.
      *
-     * @param e The triggering action event.
+     * @param timerEvent The triggering action event.
      */
-     private void singleClickHandler(ActionEvent e) {
+     private void singleClickHandler(ActionEvent timerEvent) {
          Object node = tree.getLastSelectedPathComponent();
          if (node instanceof ToolboxTreeNode iconTreeNode) {
              iconTreeNode.singleClick();
@@ -63,9 +69,9 @@ public class ToolboxTreeNodeMouseListener extends MouseAdapter {
     /**
      * Handles the double-click event for a tree node.
      *
-     * @param e The triggering action event.
+     * @param timerEvent The triggering action event.
      */
-     private void doubleClickHandler(ActionEvent e) {
+     private void doubleClickHandler(ActionEvent timerEvent) {
          Object node = tree.getLastSelectedPathComponent();
          if (node instanceof ToolboxTreeNode iconTreeNode) {
              iconTreeNode.doubleClick();

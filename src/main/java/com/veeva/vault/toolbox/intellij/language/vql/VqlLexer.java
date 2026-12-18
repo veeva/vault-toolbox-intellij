@@ -15,30 +15,50 @@ import java.util.Set;
  */
 public class VqlLexer extends LexerBase {
 
+    /** A VQL keyword such as {@code SELECT}. */
     public static final IElementType KEYWORD = new IElementType("VQL_KEYWORD", VqlLanguage.INSTANCE);
+    /** An object, field, or relationship name. */
     public static final IElementType IDENTIFIER = new IElementType("VQL_IDENTIFIER", VqlLanguage.INSTANCE);
+    /** A single-quoted string literal, which may contain backslash-escaped quotes. */
     public static final IElementType STRING = new IElementType("VQL_STRING", VqlLanguage.INSTANCE);
+    /** A number literal. */
     public static final IElementType NUMBER = new IElementType("VQL_NUMBER", VqlLanguage.INSTANCE);
+    /** A comparison or arithmetic operator character. */
     public static final IElementType OPERATOR = new IElementType("VQL_OPERATOR", VqlLanguage.INSTANCE);
+    /** A comma between fields or values. */
     public static final IElementType COMMA = new IElementType("VQL_COMMA", VqlLanguage.INSTANCE);
+    /** An opening or closing parenthesis. */
     public static final IElementType PARENS = new IElementType("VQL_PARENS", VqlLanguage.INSTANCE);
+    /** The dot in a relationship lookup such as {@code country__cr.name__v}. */
     public static final IElementType DOT = new IElementType("VQL_DOT", VqlLanguage.INSTANCE);
 
-    /** Recognised VQL keywords (compared case-insensitively). */
+    /** Recognised VQL keywords, options, and function names (compared case-insensitively). */
     static final Set<String> KEYWORDS = Set.of(
             "select", "from", "where", "and", "or", "not", "in", "like", "between",
             "order", "by", "asc", "desc", "nulls", "first", "last",
             "limit", "offset", "skip", "pagesize", "maxrows",
             "group", "having", "as", "contains", "find", "scope", "typeof",
-            "when", "then", "else", "end", "null", "true", "false");
+            "when", "then", "else", "end", "null", "true", "false",
+            "pageoffset", "show", "targets", "fields", "relationships", "all", "content", "properties",
+            "rank", "allversions", "latestversion", "favorites", "recent",
+            "caseinsensitive", "longtext", "richtext", "statetype", "todisplayformat", "tolabel", "toname",
+            "trim", "filename", "filesize", "mimetype", "md5checksum",
+            "deletedstate", "obsoletestate", "steadystate", "supersededstate");
 
+    /** The text being lexed. */
     private CharSequence buffer;
+    /** The offset where lexing stops. */
     private int endOffset;
+    /** The offset of the next character to read. */
     private int position;
+    /** The start offset of the current token. */
     private int tokenStart;
+    /** The end offset of the current token. */
     private int tokenEnd;
+    /** The type of the current token, or {@code null} at the end. */
     private IElementType tokenType;
 
+    /** Starts lexing a range of the buffer and reads the first token. */
     @Override
     public void start(@NotNull CharSequence buffer, int startOffset, int endOffset, int initialState) {
         this.buffer = buffer;
@@ -47,27 +67,32 @@ public class VqlLexer extends LexerBase {
         advance();
     }
 
+    /** Returns {@code 0}; the lexer keeps no state between tokens. */
     @Override
     public int getState() {
         return 0;
     }
 
+    /** Returns the type of the current token, or {@code null} at the end. */
     @Nullable
     @Override
     public IElementType getTokenType() {
         return tokenType;
     }
 
+    /** Returns the start offset of the current token. */
     @Override
     public int getTokenStart() {
         return tokenStart;
     }
 
+    /** Returns the end offset of the current token. */
     @Override
     public int getTokenEnd() {
         return tokenEnd;
     }
 
+    /** Reads the next token: whitespace, a string, a number, a word, or one punctuation character. */
     @Override
     public void advance() {
         if (position >= endOffset) {
@@ -88,16 +113,7 @@ public class VqlLexer extends LexerBase {
         }
 
         if (c == '\'') {
-            position++;
-            while (position < endOffset) {
-                char ch = buffer.charAt(position);
-                position++;
-                if (ch == '\\' && position < endOffset) {
-                    position++; // skip escaped character
-                } else if (ch == '\'') {
-                    break;
-                }
-            }
+            position = VqlText.endOfStringLiteral(buffer, position, endOffset);
             tokenType = STRING;
             tokenEnd = position;
             return;
@@ -153,21 +169,35 @@ public class VqlLexer extends LexerBase {
         tokenEnd = position;
     }
 
+    /** Returns the text being lexed. */
     @NotNull
     @Override
     public CharSequence getBufferSequence() {
         return buffer;
     }
 
+    /** Returns the offset where lexing stops. */
     @Override
     public int getBufferEnd() {
         return endOffset;
     }
 
+    /**
+     * Tells whether a character can start a word.
+     *
+     * @param c the character to check
+     * @return {@code true} for letters and underscores
+     */
     private static boolean isWordStart(char c) {
         return Character.isLetter(c) || c == '_';
     }
 
+    /**
+     * Tells whether a character can be part of a word.
+     *
+     * @param c the character to check
+     * @return {@code true} for letters, digits, and underscores
+     */
     private static boolean isWordPart(char c) {
         return Character.isLetterOrDigit(c) || c == '_';
     }

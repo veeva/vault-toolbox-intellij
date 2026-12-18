@@ -32,6 +32,7 @@ public final class MdlPsiContext {
 
     private static final TokenSet QUOTE_TOKENS = TokenSet.create(MdlTypes.START_QUOTE, MdlTypes.END_QUOTE);
 
+    /** Prevents instantiation of this static helper. */
     private MdlPsiContext() {
     }
 
@@ -101,7 +102,8 @@ public final class MdlPsiContext {
      * the surrounding quotes.
      *
      * @param stringValue a {@code STRING_VALUE} PSI element
-     * @return the unquoted value, or {@code null} if the element is not a string value
+     * @return the unquoted value, or {@code null} if the element is not a string value or is an empty
+     *         string literal with nothing between the quotes to validate or suggest against
      */
     @Nullable
     public static UnquotedValue unquote(PsiElement stringValue) {
@@ -126,7 +128,6 @@ public final class MdlPsiContext {
             return new UnquotedValue(node.getText().substring(start - node.getStartOffset(), end - node.getStartOffset()),
                     new TextRange(start, end));
         }
-        // Empty string literal (just quotes): nothing to validate or suggest against.
         return null;
     }
 
@@ -154,15 +155,23 @@ public final class MdlPsiContext {
         private final String text;
         private final TextRange range;
 
+        /**
+         * Creates an unquoted value.
+         *
+         * @param text  the text between the quotes
+         * @param range the absolute document range of that text
+         */
         public UnquotedValue(String text, TextRange range) {
             this.text = text;
             this.range = range;
         }
 
+        /** @return the text between the quotes */
         public String getText() {
             return text;
         }
 
+        /** @return the absolute document range of the text between the quotes */
         public TextRange getRange() {
             return range;
         }

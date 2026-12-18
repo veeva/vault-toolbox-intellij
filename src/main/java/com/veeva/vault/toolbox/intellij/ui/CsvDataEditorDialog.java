@@ -15,6 +15,8 @@ import com.veeva.vault.toolbox.intellij.project.ToolboxProject;
 import org.apache.commons.io.FileUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.swing.*;
 import java.awt.*;
@@ -27,6 +29,8 @@ import java.nio.file.Files;
  * Allows configuration of data type, action, target object, and other deployment parameters.
  */
 public class CsvDataEditorDialog extends DialogWrapper {
+    private static final Logger logger = LoggerFactory.getLogger(CsvDataEditorDialog.class);
+
     private final ToolboxProject toolboxProject;
     private final File csvFile;
     private final File xmlFile;
@@ -93,6 +97,9 @@ public class CsvDataEditorDialog extends DialogWrapper {
 
     /**
      * Loads the manifest from the XML file or creates a default one if it does not exist.
+     * Adds an empty data step when the XML has none, so the data match check and the form
+     * can read and update it. When the XML exists but can't be read, the form starts from the
+     * defaults and the user is warned that saving will replace the file.
      */
     private void loadManifest() {
         if (xmlFile.exists()) {
@@ -100,8 +107,12 @@ public class CsvDataEditorDialog extends DialogWrapper {
                 String xmlContent = new String(Files.readAllBytes(xmlFile.toPath()), StandardCharsets.UTF_8);
                 ObjectMapper objectMapper = new XmlMapper();
                 csvManifest = objectMapper.readValue(xmlContent, CsvManifest.class);
-            } catch (Exception e) {
-                e.printStackTrace();
+            } catch (Exception readFailure) {
+                logger.warn("Could not read the data manifest " + xmlFile.getAbsolutePath(), readFailure);
+                Messages.showWarningDialog(toolboxProject.getProject(),
+                        "Couldn't read " + xmlFile.getName() + ": " + readFailure.getMessage()
+                                + "\nThe editor starts from default values. Saving replaces the file.",
+                        "Data Manifest Unreadable");
             }
         }
         
@@ -115,35 +126,46 @@ public class CsvDataEditorDialog extends DialogWrapper {
                 csvManifest.getCsvDataStep().setRecordCount(FileIO.getCsvRowCount(csvFile) - 1);
             }
         }
+
+        if (csvManifest.getCsvDataStep() == null) {
+            csvManifest.setCsvDataStep(new CsvDataStep());
+        }
     }
 
+    /**
+     * Builds the manifest form: label and step-required settings, the data step's type, action,
+     * object, ID parameter and record migration mode, and the read-only checksum and record count.
+     * Choosing the Groups data type fills in the Groups object and {@code name__v} ID parameter.
+     *
+     * @return the form panel
+     */
     @Override
     protected @Nullable JComponent createCenterPanel() {
         JPanel panel = new JPanel(new GridBagLayout());
-        GridBagConstraints gbc = new GridBagConstraints();
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.insets = new Insets(5, 5, 5, 5);
+        GridBagConstraints constraints = new GridBagConstraints();
+        constraints.fill = GridBagConstraints.HORIZONTAL;
+        constraints.insets = new Insets(5, 5, 5, 5);
 
         int row = 0;
 
-        gbc.gridx = 0; gbc.gridy = row;
-        panel.add(new JLabel("Label:"), gbc);
-        gbc.gridx = 1;
+        constraints.gridx = 0; constraints.gridy = row;
+        panel.add(new JLabel("Label:"), constraints);
+        constraints.gridx = 1;
         labelField = new JTextField(csvManifest.getLabel());
-        panel.add(labelField, gbc);
+        panel.add(labelField, constraints);
         row++;
 
-        gbc.gridx = 0; gbc.gridy = row;
-        panel.add(new JLabel("Step Required:"), gbc);
-        gbc.gridx = 1;
+        constraints.gridx = 0; constraints.gridy = row;
+        panel.add(new JLabel("Step Required:"), constraints);
+        constraints.gridx = 1;
         stepRequiredCheckbox = new JCheckBox("", csvManifest.getStepRequired() != null && csvManifest.getStepRequired());
-        panel.add(stepRequiredCheckbox, gbc);
+        panel.add(stepRequiredCheckbox, constraints);
         row++;
 
-        gbc.gridx = 0; gbc.gridy = row; gbc.gridwidth = 2;
-        panel.add(new JSeparator(JSeparator.HORIZONTAL), gbc);
+        constraints.gridx = 0; constraints.gridy = row; constraints.gridwidth = 2;
+        panel.add(new JSeparator(JSeparator.HORIZONTAL), constraints);
         row++;
-        gbc.gridwidth = 1;
+        constraints.gridwidth = 1;
 
         CsvDataStep dataStep = csvManifest.getCsvDataStep();
         if (dataStep == null) {
@@ -151,12 +173,12 @@ public class CsvDataEditorDialog extends DialogWrapper {
             csvManifest.setCsvDataStep(dataStep);
         }
 
-        gbc.gridx = 0; gbc.gridy = row;
-        panel.add(new JLabel("Data Type:"), gbc);
-        gbc.gridx = 1;
+        constraints.gridx = 0; constraints.gridy = row;
+        panel.add(new JLabel("Data Type:"), constraints);
+        constraints.gridx = 1;
         dataTypeField = new JComboBox<>(new String[]{"", "Object", "Groups"});
         dataTypeField.setSelectedItem(csvManifest.getCsvDataStep().getDataType() != null ? csvManifest.getCsvDataStep().getDataType() : "");
-        dataTypeField.addActionListener(e -> {
+        dataTypeField.addActionListener(event -> {
             String selectedType = (String) dataTypeField.getSelectedItem();
             if ("Groups".equals(selectedType)) {
                 objectField.setText("Groups");
@@ -167,75 +189,79 @@ public class CsvDataEditorDialog extends DialogWrapper {
             }
             updateFieldState();
         });
-        panel.add(dataTypeField, gbc);
+        panel.add(dataTypeField, constraints);
         row++;
 
-        gbc.gridx = 0; gbc.gridy = row;
-        panel.add(new JLabel("Action:"), gbc);
-        gbc.gridx = 1;
+        constraints.gridx = 0; constraints.gridy = row;
+        panel.add(new JLabel("Action:"), constraints);
+        constraints.gridx = 1;
         actionField = new JComboBox<>(new String[]{"Create", "Delete", "Update", "Upsert"});
         actionField.setSelectedItem(csvManifest.getCsvDataStep().getAction());
-        panel.add(actionField, gbc);
+        panel.add(actionField, constraints);
         row++;
 
-        gbc.gridx = 0; gbc.gridy = row;
-        panel.add(new JLabel("Object:"), gbc);
-        gbc.gridx = 1;
+        constraints.gridx = 0; constraints.gridy = row;
+        panel.add(new JLabel("Object:"), constraints);
+        constraints.gridx = 1;
         JPanel objectPanel = new JPanel(new BorderLayout(5, 0));
         objectField = new JTextField(csvManifest.getCsvDataStep().getObject());
         objectPanel.add(objectField, BorderLayout.CENTER);
         objectSearchButton = new JButton(AllIcons.Actions.Search);
         objectSearchButton.setPreferredSize(new Dimension(30, 25));
-        objectSearchButton.addActionListener(e -> findObject());
+        objectSearchButton.addActionListener(event -> findObject());
         objectPanel.add(objectSearchButton, BorderLayout.EAST);
-        panel.add(objectPanel, gbc);
+        panel.add(objectPanel, constraints);
         row++;
 
-        gbc.gridx = 0; gbc.gridy = row;
-        panel.add(new JLabel("ID Param:"), gbc);
-        gbc.gridx = 1;
+        constraints.gridx = 0; constraints.gridy = row;
+        panel.add(new JLabel("ID Param:"), constraints);
+        constraints.gridx = 1;
         JPanel idParamPanel = new JPanel(new BorderLayout(5, 0));
         idParamField = new JTextField(csvManifest.getCsvDataStep().getIdParam());
         idParamPanel.add(idParamField, BorderLayout.CENTER);
         idParamSearchButton = new JButton(AllIcons.Actions.Search);
         idParamSearchButton.setPreferredSize(new Dimension(30, 25));
-        idParamSearchButton.addActionListener(e -> findField());
+        idParamSearchButton.addActionListener(event -> findField());
         idParamPanel.add(idParamSearchButton, BorderLayout.EAST);
-        panel.add(idParamPanel, gbc);
+        panel.add(idParamPanel, constraints);
         row++;
 
         updateFieldState();
 
-        gbc.gridx = 0; gbc.gridy = row;
-        panel.add(new JLabel("Record Migration Mode:"), gbc);
-        gbc.gridx = 1;
+        constraints.gridx = 0; constraints.gridy = row;
+        panel.add(new JLabel("Record Migration Mode:"), constraints);
+        constraints.gridx = 1;
         recordMigrationModeCheckbox = new JCheckBox("", csvManifest.getCsvDataStep().getRecordMigrationMode() != null && csvManifest.getCsvDataStep().getRecordMigrationMode());
-        panel.add(recordMigrationModeCheckbox, gbc);
+        panel.add(recordMigrationModeCheckbox, constraints);
         row++;
 
-        gbc.gridx = 0; gbc.gridy = row; gbc.gridwidth = 2;
-        panel.add(new JSeparator(JSeparator.HORIZONTAL), gbc);
+        constraints.gridx = 0; constraints.gridy = row; constraints.gridwidth = 2;
+        panel.add(new JSeparator(JSeparator.HORIZONTAL), constraints);
         row++;
-        gbc.gridwidth = 1;
+        constraints.gridwidth = 1;
 
-        gbc.gridx = 0; gbc.gridy = row;
-        panel.add(new JLabel("Checksum:"), gbc);
-        gbc.gridx = 1;
+        constraints.gridx = 0; constraints.gridy = row;
+        panel.add(new JLabel("Checksum:"), constraints);
+        constraints.gridx = 1;
         checksumField = new JTextField(csvManifest.getChecksum());
         checksumField.setEditable(false);
-        panel.add(checksumField, gbc);
+        panel.add(checksumField, constraints);
         row++;
 
-        gbc.gridx = 0; gbc.gridy = row;
-        panel.add(new JLabel("Record Count:"), gbc);
-        gbc.gridx = 1;
+        constraints.gridx = 0; constraints.gridy = row;
+        panel.add(new JLabel("Record Count:"), constraints);
+        constraints.gridx = 1;
         recordCountField = new JTextField(dataStep.getRecordCount() != null ? dataStep.getRecordCount().toString() : "");
         recordCountField.setEditable(false);
-        panel.add(recordCountField, gbc);
+        panel.add(recordCountField, constraints);
 
         return panel;
     }
 
+    /**
+     * Recalculates the checksum and record count, writes the manifest to the XML file, and closes
+     * the dialog.
+     */
     @Override
     protected void doOKAction() {
         calculateMetadata();
@@ -259,7 +285,7 @@ public class CsvDataEditorDialog extends DialogWrapper {
     private void findField() {
         String objectName = objectField.getText();
         if (objectName == null || objectName.isEmpty()) {
-            Messages.showErrorDialog(toolboxProject.getProject(), "Please select an object first.", "Error");
+            Messages.showErrorDialog(toolboxProject.getProject(), "Select an object first.", "Find Field");
             return;
         }
         FindComponentDialog dialog = new FindComponentDialog(toolboxProject, "Field", objectName, idParamField.getText());
@@ -330,12 +356,17 @@ public class CsvDataEditorDialog extends DialogWrapper {
 			FileUtils.writeStringToFile(new File(xmlFile.getAbsolutePath()), xml,"UTF-8");
             
             LocalFileSystem.getInstance().refreshAndFindFileByIoFile(xmlFile);
-        } catch (Exception e) {
-            Messages.showErrorDialog(toolboxProject.getProject(), "Failed to save manifest: " + e.getMessage(), "Save Error");
-            e.printStackTrace();
+        } catch (Exception saveFailure) {
+            logger.warn("Could not save the data manifest " + xmlFile.getAbsolutePath(), saveFailure);
+            Messages.showErrorDialog(toolboxProject.getProject(), "Couldn't save the data manifest: " + FailureText.of(saveFailure), "CSV Data Editor");
         }
     }
 
+    /**
+     * Shows the OK and Cancel buttons.
+     *
+     * @return the dialog actions
+     */
     @NotNull
     @Override
     protected Action[] createActions() {

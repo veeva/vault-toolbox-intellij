@@ -109,7 +109,7 @@
                     class="com.veeva.vault.toolbox.intellij.actions.DropAction"
                     text="Drop from Vault"/>
 
-            <group text="Mark As..." id="ToolboxProjectMenu.MarkAs" popup="true"
+            <group text="Mark As" id="ToolboxProjectMenu.MarkAs" popup="true"
                    class="com.veeva.vault.toolbox.intellij.groups.VeevaMenuGroup">
                 <action icon="ToolboxIcons.Logs"
                         id="ToolboxProjectMenu.MarkAsConfigAction"
@@ -194,6 +194,7 @@
     </projectListeners>
 
     <extensions defaultExtensionNs="com.intellij">
+        <notificationGroup id="Vault Toolbox" displayType="BALLOON"/>
         <projectService serviceImplementation="com.veeva.vault.toolbox.intellij.settings.VaultSettings"/>
         <projectService serviceImplementation="com.veeva.vault.toolbox.intellij.settings.FileSettings"/>
         <projectService serviceImplementation="com.veeva.vault.toolbox.intellij.metadata.MetadataService"/>

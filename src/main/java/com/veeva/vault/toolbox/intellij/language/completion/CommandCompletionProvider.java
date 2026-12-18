@@ -14,6 +14,7 @@ import java.util.List;
 class CommandCompletionProvider extends CompletionProvider<CompletionParameters> {
     private static final List<String> COMMANDS = List.of("CREATE", "RECREATE", "ALTER", "RENAME", "DROP");
 
+    /** Adds each top-level MDL command as a case-insensitive suggestion. */
     @Override
     protected void addCompletions(
             @NotNull CompletionParameters completionParameters,

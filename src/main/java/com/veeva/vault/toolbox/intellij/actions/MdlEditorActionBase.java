@@ -17,31 +17,60 @@ import org.jetbrains.annotations.Nullable;
  */
 abstract class MdlEditorActionBase extends AnAction {
 
+    /**
+     * Returns the editor the action was invoked from.
+     *
+     * @param event the action event
+     * @return the editor, or {@code null} if the action was not invoked from an editor
+     */
     @Nullable
-    protected Editor editor(AnActionEvent e) {
-        return e.getData(CommonDataKeys.EDITOR);
+    protected Editor editor(AnActionEvent event) {
+        return event.getData(CommonDataKeys.EDITOR);
     }
 
+    /**
+     * Returns the PSI file open in the editor the action was invoked from.
+     *
+     * @param event the action event
+     * @return the PSI file, or {@code null} if there is none
+     */
     @Nullable
-    protected PsiFile psiFile(AnActionEvent e) {
-        return e.getData(CommonDataKeys.PSI_FILE);
+    protected PsiFile psiFile(AnActionEvent event) {
+        return event.getData(CommonDataKeys.PSI_FILE);
     }
 
+    /**
+     * Resolves the Vault reference at the caret position in the current MDL editor.
+     *
+     * @param event the action event
+     * @return the resolved reference, or {@code null} if nothing resolves at the caret
+     */
     @Nullable
-    protected MdlReferenceResolver.Ref resolve(AnActionEvent e) {
-        return MdlReferenceResolver.resolveAtCaret(editor(e), psiFile(e));
+    protected MdlReferenceResolver.Ref resolve(AnActionEvent event) {
+        return MdlReferenceResolver.resolveAtCaret(editor(event), psiFile(event));
     }
 
+    /**
+     * Shows the action only in MDL editors and enables it only when {@link #isEnabled} accepts the
+     * reference at the caret.
+     *
+     * @param event the action event
+     */
     @Override
-    public void update(AnActionEvent e) {
-        boolean inMdl = psiFile(e) instanceof MdlFile && editor(e) != null;
-        e.getPresentation().setVisible(inMdl);
-        e.getPresentation().setEnabled(inMdl && isEnabled(resolve(e)));
+    public void update(AnActionEvent event) {
+        boolean inMdl = psiFile(event) instanceof MdlFile && editor(event) != null;
+        event.getPresentation().setVisible(inMdl);
+        event.getPresentation().setEnabled(inMdl && isEnabled(resolve(event)));
     }
 
     /** @return whether the action applies to the resolved reference (may be {@code null}). */
-    protected abstract boolean isEnabled(@Nullable MdlReferenceResolver.Ref ref);
+    protected abstract boolean isEnabled(@Nullable MdlReferenceResolver.Ref reference);
 
+    /**
+     * Runs {@link #update} on a background thread, because resolving the caret reference reads PSI.
+     *
+     * @return {@link ActionUpdateThread#BGT}
+     */
     @Override
     public ActionUpdateThread getActionUpdateThread() {
         return ActionUpdateThread.BGT;

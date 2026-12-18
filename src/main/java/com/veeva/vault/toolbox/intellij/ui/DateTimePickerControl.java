@@ -55,10 +55,10 @@ public class DateTimePickerControl extends JBPanel<DateTimePickerControl> {
 			this.selectedDate = today;
 		}
 
-		GridBagConstraints gbc = new GridBagConstraints();
-		gbc.fill = GridBagConstraints.NONE;
-		gbc.anchor = GridBagConstraints.WEST;
-		gbc.insets = JBUI.insets(0, 0, 0, 2);
+		GridBagConstraints constraints = new GridBagConstraints();
+		constraints.fill = GridBagConstraints.NONE;
+		constraints.anchor = GridBagConstraints.WEST;
+		constraints.insets = JBUI.insets(0, 0, 0, 2);
 
 		dateField = new JTextField(10);
 		dateField.setEditable(false);
@@ -66,22 +66,22 @@ public class DateTimePickerControl extends JBPanel<DateTimePickerControl> {
 
 		JButton calendarButton = new JButton("📅");
 		calendarButton.setToolTipText("Select Date");
-		calendarButton.addActionListener(e -> showCalendarPopup(calendarButton));
+		calendarButton.addActionListener(event -> showCalendarPopup(calendarButton));
 
 		timeLabel = new JBLabel("Time: ");
 		timeComboBox = new ComboBox<>();
 		updateTimeDropdown();
 
-		gbc.gridx = 0;
-		add(dateField, gbc);
-		gbc.gridx = 1;
-		add(calendarButton, gbc);
-		gbc.gridx = 2;
-		gbc.insets = JBUI.insets(0, 5, 0, 2);
-		add(timeLabel, gbc);
-		gbc.gridx = 3;
-		gbc.insets = JBUI.insets(0, 0, 0, 0);
-		add(timeComboBox, gbc);
+		constraints.gridx = 0;
+		add(dateField, constraints);
+		constraints.gridx = 1;
+		add(calendarButton, constraints);
+		constraints.gridx = 2;
+		constraints.insets = JBUI.insets(0, 5, 0, 2);
+		add(timeLabel, constraints);
+		constraints.gridx = 3;
+		constraints.insets = JBUI.insets(0, 0, 0, 0);
+		add(timeComboBox, constraints);
 	}
 
 	/**
@@ -154,10 +154,11 @@ public class DateTimePickerControl extends JBPanel<DateTimePickerControl> {
 	 */
 	public void addChangeListener(Runnable listener) {
 		dateField.getDocument().addDocumentListener(new DocumentAdapter() {
+			/** Notifies the listener whenever the date text changes. */
 			@Override
-			protected void textChanged(@NotNull DocumentEvent e) { listener.run(); }
+			protected void textChanged(@NotNull DocumentEvent event) { listener.run(); }
 		});
-		timeComboBox.addActionListener(e -> listener.run());
+		timeComboBox.addActionListener(event -> listener.run());
 	}
 
 	/**
@@ -258,19 +259,19 @@ public class DateTimePickerControl extends JBPanel<DateTimePickerControl> {
 			monthLabel = new JBLabel("", SwingConstants.CENTER);
 			monthLabel.setFont(monthLabel.getFont().deriveFont(Font.BOLD));
 
-			prevYearButton.addActionListener(e -> {
+			prevYearButton.addActionListener(event -> {
 				currentDisplayedMonth = currentDisplayedMonth.minusYears(1);
 				updateCalendar(minDateTime, maxDateTime, onDateSelected);
 			});
-			prevMonthButton.addActionListener(e -> {
+			prevMonthButton.addActionListener(event -> {
 				currentDisplayedMonth = currentDisplayedMonth.minusMonths(1);
 				updateCalendar(minDateTime, maxDateTime, onDateSelected);
 			});
-			nextMonthButton.addActionListener(e -> {
+			nextMonthButton.addActionListener(event -> {
 				currentDisplayedMonth = currentDisplayedMonth.plusMonths(1);
 				updateCalendar(minDateTime, maxDateTime, onDateSelected);
 			});
-			nextYearButton.addActionListener(e -> {
+			nextYearButton.addActionListener(event -> {
 				currentDisplayedMonth = currentDisplayedMonth.plusYears(1);
 				updateCalendar(minDateTime, maxDateTime, onDateSelected);
 			});
@@ -308,20 +309,20 @@ public class DateTimePickerControl extends JBPanel<DateTimePickerControl> {
 			int daysInMonth = currentDisplayedMonth.lengthOfMonth();
 			for (int day = 1; day <= daysInMonth; day++) {
 				LocalDate dateForButton = currentDisplayedMonth.atDay(day);
-				JButton dayBtn = new JButton(String.valueOf(day));
-				dayBtn.setMargin(JBUI.insets(2));
+				JButton dayButton = new JButton(String.valueOf(day));
+				dayButton.setMargin(JBUI.insets(2));
 
-				if (dateForButton.equals(LocalDate.now())) dayBtn.setForeground(JBColor.BLUE);
+				if (dateForButton.equals(LocalDate.now())) dayButton.setForeground(JBColor.BLUE);
 
 				boolean isTooEarly = minDateTime != null && dateForButton.isBefore(minDateTime.toLocalDate());
 				boolean isTooLate = maxDateTime != null && dateForButton.isAfter(maxDateTime.toLocalDate());
 
 				if (isTooEarly || isTooLate) {
-					dayBtn.setEnabled(false);
+					dayButton.setEnabled(false);
 				} else {
-					dayBtn.addActionListener(e -> onDateSelected.accept(dateForButton));
+					dayButton.addActionListener(event -> onDateSelected.accept(dateForButton));
 				}
-				gridPanel.add(dayBtn);
+				gridPanel.add(dayButton);
 			}
 			revalidate();
 			repaint();

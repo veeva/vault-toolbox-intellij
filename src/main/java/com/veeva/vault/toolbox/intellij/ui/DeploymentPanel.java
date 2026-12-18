@@ -1,7 +1,8 @@
 package com.veeva.vault.toolbox.intellij.ui;
 
 import com.veeva.vault.toolbox.intellij.project.ToolboxProject;
-import org.jdesktop.swingx.JXComboBox;
+import com.intellij.openapi.ui.ComboBox;
+import com.intellij.openapi.Disposable;
 
 import javax.swing.*;
 import java.awt.*;
@@ -13,8 +14,9 @@ import java.awt.*;
 public class DeploymentPanel extends JPanel {
     private final ToolboxProject toolboxProject;
     private final DeploymentDialog.PackageType initialType;
+    private final Disposable parentDisposable;
 
-    private JXComboBox typeComboBox;
+    private ComboBox<DeploymentDialog.PackageType> typeComboBox;
 
     private JPanel cardPanel;
     private CardLayout cardLayout;
@@ -27,10 +29,12 @@ public class DeploymentPanel extends JPanel {
      *
      * @param toolboxProject The toolbox project context.
      * @param initialType    The type of package view to display initially.
+     * @param parentDisposable Disposable that releases the panel's project-wide listeners when disposed.
      */
-    public DeploymentPanel(ToolboxProject toolboxProject, DeploymentDialog.PackageType initialType) {
+    public DeploymentPanel(ToolboxProject toolboxProject, DeploymentDialog.PackageType initialType, Disposable parentDisposable) {
         this.toolboxProject = toolboxProject;
         this.initialType = initialType;
+        this.parentDisposable = parentDisposable;
         setLayout(new BorderLayout());
         
         setPreferredSize(new Dimension(1000, 600));
@@ -47,12 +51,12 @@ public class DeploymentPanel extends JPanel {
     private void initTopPanel() {
         JPanel topPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 5));
 
-        typeComboBox = new JXComboBox(DeploymentDialog.PackageType.values());
+        typeComboBox = new ComboBox<>(DeploymentDialog.PackageType.values());
         topPanel.add(typeComboBox);
 
         add(topPanel, BorderLayout.NORTH);
 
-        typeComboBox.addActionListener(e -> updateActivePanel());
+        typeComboBox.addActionListener(event -> updateActivePanel());
     }
 
     /**
@@ -63,7 +67,7 @@ public class DeploymentPanel extends JPanel {
         cardPanel = new JPanel(cardLayout);
 
         localPanel = new LocalPackagesPanel(toolboxProject);
-        inboundPanel = new InboundPackagesPanel(toolboxProject);
+        inboundPanel = new InboundPackagesPanel(toolboxProject, parentDisposable);
 
         cardPanel.add(localPanel, DeploymentDialog.PackageType.LOCAL.name());
         cardPanel.add(inboundPanel, DeploymentDialog.PackageType.INBOUND.name());

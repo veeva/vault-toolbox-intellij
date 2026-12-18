@@ -15,7 +15,8 @@ import java.util.Set;
  * system calls, and environment access in Vault Java SDK projects.
  * <p>
  * Catches {@code java.io} file class imports and instantiation, {@code java.nio.file.*}
- * imports and static method calls, {@code System.out}/{@code System.err} field access,
+ * imports and static method calls, {@code java.nio.channels.FileChannel} method calls,
+ * {@code System.out}/{@code System.err} field access,
  * {@code System.getenv()}/{@code System.getProperty()}/{@code System.getProperties()},
  * {@code System.exit()}, and {@code Runtime.exec()}/{@code Runtime.halt()}.
  */
@@ -35,14 +36,23 @@ public class VaultSdkFileIoInspection extends AbstractBaseJavaLocalInspectionToo
             "java.nio.file.Files",
             "java.nio.file.Paths",
             "java.nio.file.Path",
-            "java.nio.file.FileChannel",
+            "java.nio.channels.FileChannel",
             "java.nio.file.FileSystems"
     );
 
+    /**
+     * Builds a visitor that reports file I/O, NIO, console output, environment access, {@code System.exit()} and {@code Runtime.exec()} usage, but only in projects with the Vault Java SDK on the
+     * classpath.
+     *
+     * @param holder     the collector that receives the reported problems
+     * @param isOnTheFly whether the inspection runs in the editor rather than in batch mode
+     * @return the Java element visitor
+     */
     @Override
     public @NotNull PsiElementVisitor buildVisitor(@NotNull ProblemsHolder holder, boolean isOnTheFly) {
         return new JavaElementVisitor() {
 
+            /** Reports imports of forbidden {@code java.io} file classes and anything in {@code java.nio.file}. */
             @Override
             public void visitImportStatement(@NotNull PsiImportStatement statement) {
                 if (!VaultSdkUtils.isVaultSdkProject(statement)) return;
@@ -61,21 +71,23 @@ public class VaultSdkFileIoInspection extends AbstractBaseJavaLocalInspectionToo
                 }
             }
 
+            /** Reports {@code new} expressions that instantiate a forbidden {@code java.io} file class. */
             @Override
             public void visitNewExpression(@NotNull PsiNewExpression expression) {
                 if (!VaultSdkUtils.isVaultSdkProject(expression)) return;
-                PsiJavaCodeReferenceElement classRef = expression.getClassOrAnonymousClassReference();
-                if (classRef == null) return;
-                PsiElement resolved = classRef.resolve();
+                PsiJavaCodeReferenceElement classReference = expression.getClassOrAnonymousClassReference();
+                if (classReference == null) return;
+                PsiElement resolved = classReference.resolve();
                 if (resolved instanceof PsiClass psiClass) {
-                    String qName = psiClass.getQualifiedName();
-                    if (qName != null && FORBIDDEN_IO_CLASSES.contains(qName)) {
+                    String qualifiedName = psiClass.getQualifiedName();
+                    if (qualifiedName != null && FORBIDDEN_IO_CLASSES.contains(qualifiedName)) {
                         holder.registerProblem(expression,
                                 "Vault Java SDK: Direct file I/O (" + psiClass.getName() + ") is not permitted");
                     }
                 }
             }
 
+            /** Reports forbidden {@code System}, {@code Runtime} and NIO method calls, offering a remove fix for {@code exit}, {@code exec} and {@code halt}. */
             @Override
             public void visitMethodCallExpression(@NotNull PsiMethodCallExpression expression) {
                 if (!VaultSdkUtils.isVaultSdkProject(expression)) return;
@@ -90,7 +102,7 @@ public class VaultSdkFileIoInspection extends AbstractBaseJavaLocalInspectionToo
                 if ("java.lang.System".equals(className) && methodName.equals("exit")) {
                     holder.registerProblem(expression,
                             "Vault Java SDK: System.exit() is not permitted",
-                            new RemoveStatementFix("System.exit()"));
+                            removeStatementFixes(expression, "System.exit()"));
                 } else if ("java.lang.System".equals(className)
                         && (methodName.equals("getenv") || methodName.equals("getProperty")
                                 || methodName.equals("getProperties"))) {
@@ -101,7 +113,7 @@ public class VaultSdkFileIoInspection extends AbstractBaseJavaLocalInspectionToo
                         && (methodName.equals("exec") || methodName.equals("halt"))) {
                     holder.registerProblem(expression,
                             "Vault Java SDK: Runtime." + methodName + "() is not permitted",
-                            new RemoveStatementFix("Runtime." + methodName + "()"));
+                            removeStatementFixes(expression, "Runtime." + methodName + "()"));
                 } else if (FORBIDDEN_NIO_CLASSES.contains(className)) {
                     holder.registerProblem(expression,
                             "Vault Java SDK: NIO file I/O (" + containingClass.getName()
@@ -109,6 +121,7 @@ public class VaultSdkFileIoInspection extends AbstractBaseJavaLocalInspectionToo
                 }
             }
 
+            /** Reports references to the {@code System.out} and {@code System.err} fields. */
             @Override
             public void visitReferenceExpression(@NotNull PsiReferenceExpression expression) {
                 if (!VaultSdkUtils.isVaultSdkProject(expression)) return;
@@ -128,6 +141,22 @@ public class VaultSdkFileIoInspection extends AbstractBaseJavaLocalInspectionToo
     }
 
     /**
+     * Returns the "Remove call" fix only when the flagged call is a statement on its own, since
+     * a call used as a value (an argument, an assignment, a return) cannot be deleted without
+     * breaking the surrounding code.
+     *
+     * @param call     the flagged method call
+     * @param callName the display name of the call used in the quick-fix label
+     * @return the remove fix, or no fixes when the call is not a statement on its own
+     */
+    private static LocalQuickFix[] removeStatementFixes(PsiMethodCallExpression call, String callName) {
+        if (call.getParent() instanceof PsiExpressionStatement) {
+            return new LocalQuickFix[]{new RemoveStatementFix(callName)};
+        }
+        return LocalQuickFix.EMPTY_ARRAY;
+    }
+
+    /**
      * Quick-fix that removes the entire expression statement containing the flagged call.
      */
     private static class RemoveStatementFix implements LocalQuickFix {
@@ -141,11 +170,13 @@ public class VaultSdkFileIoInspection extends AbstractBaseJavaLocalInspectionToo
             this.callName = callName;
         }
 
+        /** Returns the quick-fix label naming the call to remove. */
         @Override
         public @NotNull String getName() {
             return "Remove " + callName + " call";
         }
 
+        /** Returns the family name that groups all Vault Java SDK fixes. */
         @Override
         public @NotNull String getFamilyName() {
             return "Vault Java SDK";

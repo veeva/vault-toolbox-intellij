@@ -126,8 +126,8 @@ public class ToolboxSettings {
             mapper.configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
             String json = mapper.writeValueAsString(this);
             FileUtils.writeStringToFile(settingsFile, json, StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            logger.error("Failed to save toolbox settings to {}", settingsFile, e);
+        } catch (Exception exception) {
+            logger.error("Failed to save toolbox settings to {}", settingsFile, exception);
         }
     }
 
@@ -147,12 +147,19 @@ public class ToolboxSettings {
             ObjectMapper mapper = new ObjectMapper();
             mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
             return mapper.readValue(settingsFile, ToolboxSettings.class);
-        } catch (Exception e) {
-            logger.error("Failed to load toolbox settings from {}", settingsFile, e);
+        } catch (Exception exception) {
+            logger.error("Failed to load toolbox settings from {}", settingsFile, exception);
             return null;
         }
     }
 
+    /**
+     * Returns the value, or the default when the value is {@code null}.
+     *
+     * @param value        the configured value, possibly {@code null}
+     * @param defaultValue the value to use when {@code value} is {@code null}
+     * @return {@code value} if it is not {@code null}, otherwise {@code defaultValue}
+     */
     private static String valueOrDefault(String value, String defaultValue) {
         return value != null ? value : defaultValue;
     }

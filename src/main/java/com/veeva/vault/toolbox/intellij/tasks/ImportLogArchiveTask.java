@@ -28,6 +28,15 @@ public class ImportLogArchiveTask extends ToolboxTask {
     private boolean isSuccess = false;
     private File targetDirectory;
 
+    /**
+     * Creates a cancellable task that imports a developer log archive into the workspace.
+     *
+     * @param project     the IntelliJ project
+     * @param archiveFile the zip archive of developer logs to import
+     * @param vaultId     the ID of the Vault the logs belong to
+     * @param logType     the kind of developer log in the archive, which picks the target folder
+     * @param onComplete  callback run after a successful import, may be {@code null}
+     */
     public ImportLogArchiveTask(Project project, File archiveFile, String vaultId, DeveloperLogsDialog.LogType logType, Runnable onComplete) {
         super(project, "Importing Log Archive", true);
         this.archiveFile = archiveFile;
@@ -36,11 +45,17 @@ public class ImportLogArchiveTask extends ToolboxTask {
         this.onComplete = onComplete;
     }
 
+    /**
+     * Extracts the archive into the logs folder for the log type and Vault, then refreshes that
+     * folder in the virtual file system when the import succeeds.
+     *
+     * @param indicator the progress indicator for the background task
+     */
     @Override
     public void run(@NotNull ProgressIndicator indicator) {
         try {
             indicator.setIndeterminate(true);
-            indicator.setText("Extracting and organizing logs...");
+            indicator.setText("Extracting and organizing logs");
 
             String basePath = "";
             switch (logType) {
@@ -65,17 +80,22 @@ public class ImportLogArchiveTask extends ToolboxTask {
 
             if (isSuccess) {
                 ApplicationManager.getApplication().invokeLater(() -> {
-                    VirtualFile vDir = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(targetDirectory);
-                    if (vDir != null) {
-                        vDir.refresh(false, true);
+                    VirtualFile virtualTargetDirectory = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(targetDirectory);
+                    if (virtualTargetDirectory != null) {
+                        virtualTargetDirectory.refresh(false, true);
                     }
                 });
             }
-        } catch (Exception e) {
-            logger.error("Failed to import log archive", e);
+        } catch (Exception importFailure) {
+            logger.error("Failed to import log archive", importFailure);
         }
     }
 
+    /**
+     * Reports the result of the import to the user. On success, shows a confirmation, runs the
+     * completion callback, and selects the imported folder in the Project view; otherwise shows
+     * an error.
+     */
     @Override
     public void onSuccess() {
         super.onSuccess();
@@ -90,10 +110,10 @@ public class ImportLogArchiveTask extends ToolboxTask {
                 if (onComplete != null) {
                     onComplete.run();
                 }
-                VirtualFile vDir = VfsUtil.findFileByIoFile(targetDirectory, true);
-                selectInProjectView(vDir);
-            } catch (Exception e) {
-                logger.error(e.getMessage(), e);
+                VirtualFile virtualTargetDirectory = VfsUtil.findFileByIoFile(targetDirectory, true);
+                selectInProjectView(virtualTargetDirectory);
+            } catch (Exception completionFailure) {
+                logger.error(completionFailure.getMessage(), completionFailure);
             }
         } else {
             if (toolboxProject != null) {

@@ -1,6 +1,7 @@
 package com.veeva.vault.toolbox.core.models;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -8,6 +9,7 @@ import com.veeva.vault.toolbox.core.config.VaultPackage;
 import org.apache.commons.io.FileUtils;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -25,11 +27,18 @@ public class VpkBuildManifest {
 	private String author;
 	private String description;
 	private String summary;
+	/** ID of the Vault the package was designed against. */
 	private Integer vault;
 	private List<Component> components;
 	private JavaSdk javaSdk;
 	private WebSdk webSdk;
 	private VaultPackage.PackageType packageType;
+	/** Stored package format; {@code null} in manifests saved before the format option existed. */
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	private Format format;
+	/** Project-relative paths of Vault settings JSON files; only packaged in unordered packages. */
+	@JsonInclude(JsonInclude.Include.NON_NULL)
+	private List<String> settings;
 
 	/**
 	 * Returns the name of this Vault package.
@@ -231,6 +240,117 @@ public class VpkBuildManifest {
 	}
 
 	/**
+	 * Returns the stored package format. May be {@code null} for manifests saved before the format
+	 * option existed; use {@link #resolvedFormat()} to get the effective format.
+	 *
+	 * @return the stored format, or {@code null}
+	 */
+	public Format getFormat() {
+		return format;
+	}
+
+	/**
+	 * Sets the package format.
+	 *
+	 * @param format the package format
+	 */
+	public void setFormat(Format format) {
+		this.format = format;
+	}
+
+	/**
+	 * Returns the effective package format. Manifests without a stored format are
+	 * {@link Format#ORDERED}, so packages saved before this option existed build exactly as before.
+	 *
+	 * @return the effective format, never {@code null}
+	 */
+	@JsonIgnore
+	public Format resolvedFormat() {
+		return format != null ? format : Format.ORDERED;
+	}
+
+	/**
+	 * Returns the project-relative paths of Vault settings JSON files included in this package.
+	 * Settings are only packaged in {@link Format#UNORDERED} packages.
+	 *
+	 * @return the settings file paths, or {@code null}
+	 */
+	public List<String> getSettings() {
+		return settings;
+	}
+
+	/**
+	 * Sets the project-relative paths of Vault settings JSON files.
+	 *
+	 * @param settings the settings file paths
+	 */
+	public void setSettings(List<String> settings) {
+		this.settings = settings;
+	}
+
+	/**
+	 * Adds a settings file path to this package.
+	 *
+	 * @param path the project-relative settings file path
+	 */
+	public void addSetting(String path) {
+		if (settings == null) {
+			settings = new ArrayList<>();
+		}
+		settings.add(path);
+	}
+
+	/**
+	 * Removes a settings file path from this package.
+	 *
+	 * @param path the project-relative settings file path
+	 */
+	public void removeSetting(String path) {
+		if (settings != null) {
+			settings.remove(path);
+		}
+	}
+
+	/**
+	 * VPK layout formats. {@code ORDERED} uses numbered step folders; {@code UNORDERED} (Vault 26R3+)
+	 * organises components by type and lets Vault determine the deployment order at import.
+	 */
+	public enum Format {
+		UNORDERED("Unordered"),
+		ORDERED("Ordered");
+
+		private final String label;
+
+		/**
+		 * Creates a format with its display label.
+		 *
+		 * @param label the label shown in the UI
+		 */
+		Format(String label) {
+			this.label = label;
+		}
+
+		/**
+		 * Returns the label shown for this format in the UI.
+		 *
+		 * @return the display label
+		 */
+		public String getLabel() {
+			return label;
+		}
+
+		/**
+		 * Returns the display label, so combo boxes without a custom renderer show it.
+		 *
+		 * @return the display label
+		 */
+		@Override
+		public String toString() {
+			return label;
+		}
+	}
+
+	/**
 	 * Represents a single component (step) entry within a Vault package build manifest.
 	 */
 	public static class Component {
@@ -288,14 +408,25 @@ public class VpkBuildManifest {
 			this.step = step;
 		}
 
+		/**
+		 * Compares components by path and step.
+		 *
+		 * @param other the object to compare with
+		 * @return {@code true} if {@code other} is a component with the same path and step
+		 */
 		@Override
-		public boolean equals(Object o) {
-			if (this == o) return true;
-			if (o == null || getClass() != o.getClass()) return false;
-			Component component = (Component) o;
+		public boolean equals(Object other) {
+			if (this == other) return true;
+			if (other == null || getClass() != other.getClass()) return false;
+			Component component = (Component) other;
 			return Objects.equals(path, component.path) && Objects.equals(step, component.step);
 		}
 
+		/**
+		 * Returns a hash code consistent with {@link #equals(Object)}.
+		 *
+		 * @return the hash of path and step
+		 */
 		@Override
 		public int hashCode() {
 			return Objects.hash(path, step);
@@ -477,17 +608,28 @@ public class VpkBuildManifest {
 				this.path = path;
 			}
 
+			/**
+			 * Compares distributions by name, manifest, path and shell.
+			 *
+			 * @param other the object to compare with
+			 * @return {@code true} if {@code other} is a distribution with the same values
+			 */
 			@Override
-			public boolean equals(Object o) {
-				if (this == o) return true;
-				if (o == null || getClass() != o.getClass()) return false;
-				Distribution that = (Distribution) o;
-				return Objects.equals(name, that.name)
-						&& Objects.equals(manifest, that.manifest)
-						&& Objects.equals(path, that.path)
-						&& Objects.equals(shell, that.shell);
+			public boolean equals(Object other) {
+				if (this == other) return true;
+				if (other == null || getClass() != other.getClass()) return false;
+				Distribution distribution = (Distribution) other;
+				return Objects.equals(name, distribution.name)
+						&& Objects.equals(manifest, distribution.manifest)
+						&& Objects.equals(path, distribution.path)
+						&& Objects.equals(shell, distribution.shell);
 			}
 
+			/**
+			 * Returns a hash code consistent with {@link #equals(Object)}.
+			 *
+			 * @return the hash of name, manifest, path and shell
+			 */
 			@Override
 			public int hashCode() {
 				return Objects.hash(name, manifest, path, shell);
@@ -496,20 +638,24 @@ public class VpkBuildManifest {
 	}
 
 	/**
-	 * Serializes this build manifest to the given file as indented JSON.
+	 * Serializes this build manifest to the given file as UTF-8 indented JSON with sorted map keys.
+	 * Failures are logged, not thrown.
 	 *
-	 * @param settingsFile the target file
+	 * @param manifestFile the target file
+	 * @return {@code true} if the file was written, {@code false} if writing failed
 	 */
 	@JsonIgnore
-	public void save(File settingsFile) {
+	public boolean save(File manifestFile) {
 		try {
 			ObjectMapper mapper = new ObjectMapper();
 			mapper.configure(SerializationFeature.INDENT_OUTPUT, true);
 			mapper.configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
 			String json = mapper.writeValueAsString(this);
-			FileUtils.writeStringToFile(settingsFile, json, "UTF-8");
-		} catch (Exception e) {
-			org.slf4j.LoggerFactory.getLogger(VpkBuildManifest.class).error(e.getMessage(), e);
+			FileUtils.writeStringToFile(manifestFile, json, "UTF-8");
+			return true;
+		} catch (Exception writeFailure) {
+			org.slf4j.LoggerFactory.getLogger(VpkBuildManifest.class).error(writeFailure.getMessage(), writeFailure);
+			return false;
 		}
 	}
 
@@ -527,8 +673,9 @@ public class VpkBuildManifest {
 			}
 			ObjectMapper mapper = new ObjectMapper();
 			mapper.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
-			return mapper.readValue(new String(Files.readAllBytes(Paths.get(manifestFile.getPath()))), VpkBuildManifest.class);
-		} catch (Exception e) {
+			return mapper.readValue(Files.readString(Paths.get(manifestFile.getPath()), StandardCharsets.UTF_8),
+					VpkBuildManifest.class);
+		} catch (Exception readFailure) {
 			return null;
 		}
 	}

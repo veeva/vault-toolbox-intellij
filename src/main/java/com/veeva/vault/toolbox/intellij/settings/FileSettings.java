@@ -83,12 +83,22 @@ public final class FileSettings implements PersistentStateComponent<FileSettings
 		linkedFiles.remove(localPath);
 	}
 
+	/**
+	 * Returns this component as the state to save in {@code toolbox-files.xml}.
+	 *
+	 * @return this component
+	 */
 	@Nullable
 	@Override
 	public FileSettings getState() {
 		return this;
 	}
 
+	/**
+	 * Copies the saved state into this component.
+	 *
+	 * @param projectSettings the state read from {@code toolbox-files.xml}
+	 */
 	@Override
 	public void loadState(FileSettings projectSettings) {
 		XmlSerializerUtil.copyBean(projectSettings, this);

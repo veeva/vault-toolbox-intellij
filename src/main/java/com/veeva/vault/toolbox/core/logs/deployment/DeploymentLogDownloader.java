@@ -36,46 +36,49 @@ public class DeploymentLogDownloader {
      * @param packageId        the ID of the deployed package
      * @param outputDirectory  directory where log files will be saved
      * @param progressConsumer callback to receive progress status messages
+     * @return {@code true} when Vault returned the deploy results and every log file was downloaded
      */
-    public void downloadLogs(VaultClient vaultClient, String packageId, File outputDirectory, Consumer<ProgressResult> progressConsumer) {
-        progressConsumer.accept(new ProgressResult("Retrieving package deploy results..."));
+    public boolean downloadLogs(VaultClient vaultClient, String packageId, File outputDirectory, Consumer<ProgressResult> progressConsumer) {
+        progressConsumer.accept(new ProgressResult("Retrieving package deploy results"));
 
         PackageDeploymentResultsResponse response = vaultClient.newRequest(ConfigurationMigrationRequest.class)
                 .retrievePackageDeployResults(packageId);
 
         if (response != null && !response.isFailure() && response.getResponseDetails() != null) {
             PackageDeploymentResultsResponse.ResponseDetails details = response.getResponseDetails();
+            boolean allDownloaded = true;
 
             List<PackageLog> deploymentLogs = details.getDeploymentLog();
             if (deploymentLogs != null) {
                 for (PackageLog log : deploymentLogs) {
-                    downloadFile(vaultClient, log.getUrl(), log.getFilename(), outputDirectory, progressConsumer);
+                    allDownloaded &= downloadFile(vaultClient, log.getUrl(), log.getFilename(), outputDirectory, progressConsumer);
                 }
             }
 
-            Object dataLogsObj = details.get("data_deployment_log");
-            if (dataLogsObj instanceof List) {
-                List<?> dataLogsList = (List<?>) dataLogsObj;
-                for (Object item : dataLogsList) {
+            Object rawDataDeploymentLogs = details.get("data_deployment_log");
+            if (rawDataDeploymentLogs instanceof List) {
+                List<?> dataDeploymentLogs = (List<?>) rawDataDeploymentLogs;
+                for (Object item : dataDeploymentLogs) {
                     if (item instanceof Map) {
                         Map<String, Object> map = (Map<String, Object>) item;
                         String url = (String) map.get("url");
                         String filename = (String) map.get("filename");
                         if (url != null && filename != null) {
-                            downloadFile(vaultClient, url, filename, outputDirectory, progressConsumer);
+                            allDownloaded &= downloadFile(vaultClient, url, filename, outputDirectory, progressConsumer);
                         }
                     } else if (item instanceof PackageLog) {
                         PackageLog log = (PackageLog) item;
                         if (log.getUrl() != null && log.getFilename() != null) {
-                            downloadFile(vaultClient, log.getUrl(), log.getFilename(), outputDirectory, progressConsumer);
+                            allDownloaded &= downloadFile(vaultClient, log.getUrl(), log.getFilename(), outputDirectory, progressConsumer);
                         }
                     }
                 }
             }
-        } else {
-            progressConsumer.accept(new ProgressResult("Failed to retrieve package deploy results: "
-                    + (response != null ? response.getResponseMessage() : "Unknown error")));
+            return allDownloaded;
         }
+        progressConsumer.accept(new ProgressResult("Failed to retrieve package deploy results: "
+                + (response != null ? response.getResponseMessage() : "Unknown error")));
+        return false;
     }
 
     /**
@@ -86,9 +89,10 @@ public class DeploymentLogDownloader {
      * @param filename         the name to save the file as
      * @param outputDirectory  the directory to save the file in
      * @param progressConsumer callback for progress updates
+     * @return {@code true} when the file was downloaded
      */
-    private void downloadFile(VaultClient vaultClient, String url, String filename, File outputDirectory, Consumer<ProgressResult> progressConsumer) {
-        progressConsumer.accept(new ProgressResult("Downloading " + filename + "..."));
+    private boolean downloadFile(VaultClient vaultClient, String url, String filename, File outputDirectory, Consumer<ProgressResult> progressConsumer) {
+        progressConsumer.accept(new ProgressResult("Downloading " + filename));
 
         LogDownloadRequest request = vaultClient.newRequest(LogDownloadRequest.class);
         request.setLogUrl(url);
@@ -101,13 +105,14 @@ public class DeploymentLogDownloader {
             FileIO.writeFileContent(logFile, response.getBinaryContent());
 
             if (filename.toLowerCase().endsWith(".zip")) {
-                progressConsumer.accept(new ProgressResult("Unzipping " + filename + "..."));
+                progressConsumer.accept(new ProgressResult("Unzipping " + filename));
                 FileIO.unzipFiles(logFile, logFile.getParentFile());
             }
-        } else {
-            progressConsumer.accept(new ProgressResult("Failed to download " + filename + ": "
-                    + (response != null ? response.getResponseMessage() : "Unknown error")));
+            return true;
         }
+        progressConsumer.accept(new ProgressResult("Failed to download " + filename + ": "
+                + (response != null ? response.getResponseMessage() : "Unknown error")));
+        return false;
     }
 
     /**

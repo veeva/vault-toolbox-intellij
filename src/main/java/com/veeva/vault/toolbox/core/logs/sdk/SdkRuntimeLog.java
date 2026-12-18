@@ -26,6 +26,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Manages the downloading, importing, and analysis of Vault SDK runtime logs.
@@ -75,14 +76,14 @@ public class SdkRuntimeLog {
                     }
 
                     try {
-                        MessageDigest md = MessageDigest.getInstance("MD5");
-                        md.update(response.getBinaryContent());
-                        byte[] digest = md.digest();
-                        StringBuilder sb = new StringBuilder();
-                        for (byte b : digest) {
-                            sb.append(String.format("%02x", b));
+                        MessageDigest messageDigest = MessageDigest.getInstance("MD5");
+                        messageDigest.update(response.getBinaryContent());
+                        byte[] digest = messageDigest.digest();
+                        StringBuilder hexBuilder = new StringBuilder();
+                        for (byte digestByte : digest) {
+                            hexBuilder.append(String.format("%02x", digestByte));
                         }
-                        String md5 = sb.toString();
+                        String md5 = hexBuilder.toString();
 
                         String jsonContent = "{\n" +
                                 "  \"log_date\": \"" + dateStr + "\",\n" +
@@ -91,15 +92,15 @@ public class SdkRuntimeLog {
                                 "}";
                         File jsonFile = new File(outputDirectory, fileName.replace(".zip", ".json"));
                         FileIO.writeFileContent(jsonFile, jsonContent.getBytes(StandardCharsets.UTF_8));
-                    } catch (Exception ex) {
-                        logger.error("Failed to generate JSON for runtime log: {}", ex.getMessage(), ex);
+                    } catch (Exception jsonFailure) {
+                        logger.error("Failed to generate JSON for runtime log: {}", jsonFailure.getMessage(), jsonFailure);
                     }
                 }
 
                 logDate = logDate.plusDays(1);
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage());
+        } catch (Exception exception) {
+            logger.error(exception.getMessage());
         }
     }
 
@@ -111,8 +112,7 @@ public class SdkRuntimeLog {
      * @param outputFile destination CSV file for the analysis results
      */
     public void analyze(File dbFile, File outputFile) {
-        try {
-            Sqlite sqlDb = new Sqlite(dbFile);
+        try (Sqlite sqlDb = new Sqlite(dbFile)) {
             if (outputFile == null) {
                 String defaultOutputFileName = new SimpleDateFormat("vault-log-analyzer-runtime-yyyyMMdd-HHmmssSSS")
                         .format(ZonedDateTime.now()) + ".csv";
@@ -163,8 +163,8 @@ public class SdkRuntimeLog {
                     csvMetadataWriter.writeAllRows(addHeader, append, outputFile, statRows);
                 }
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage());
+        } catch (Exception exception) {
+            logger.error(exception.getMessage());
         }
     }
 
@@ -191,8 +191,8 @@ public class SdkRuntimeLog {
         try {
             List<File> logFiles = FileIO.getFiles(logDirectory, ".csv");
             importLogFiles(dbFile, logFiles, vaultId);
-        } catch (Exception e) {
-            logger.error(e.getMessage());
+        } catch (Exception exception) {
+            logger.error(exception.getMessage());
         }
     }
 
@@ -216,17 +216,21 @@ public class SdkRuntimeLog {
      * @param vaultId   vault ID to associate with each log entry; if empty, extracted from the filename
      */
     public void importLogFiles(File dbFile, List<File> logFiles, String vaultId) {
-        try {
-            Sqlite sqlDb = new Sqlite(dbFile);
+        try (Sqlite sqlDb = new Sqlite(dbFile)) {
+            sqlDb.execute("DROP TABLE IF EXISTS runtime;");
 
             for (File logFile : logFiles) {
-                if (vaultId == null || vaultId.isEmpty()) {
+                String fileVaultId = vaultId;
+                if (fileVaultId == null || fileVaultId.isEmpty()) {
                     Pattern pattern = Pattern.compile("^\\d+");
                     Matcher matcher = pattern.matcher(logFile.getName());
-                    vaultId = matcher.find() ? matcher.group() : "unknown";
+                    fileVaultId = matcher.find() ? matcher.group() : "unknown";
                 }
 
-                long numLines = Files.lines(logFile.toPath()).count();
+                long numLines;
+                try (Stream<String> lines = Files.lines(logFile.toPath())) {
+                    numLines = lines.count();
+                }
                 if (numLines > 1) {
                     long totalBatches = (numLines + BATCH_SIZE - 1) / BATCH_SIZE;
                     CsvMetadataReader logReader = new CsvMetadataReader(logFile, VaultModel.class);
@@ -252,7 +256,7 @@ public class SdkRuntimeLog {
 
                         List<VaultModel> logEntries = logReader.getRows(BATCH_SIZE);
                         if (logEntries != null && !logEntries.isEmpty()) {
-                            transform(logEntries, vaultId);
+                            transform(logEntries, fileVaultId);
                             if (!createdTable) {
                                 sqlDb.createTable(sqlTableName, logEntries.get(0).getFieldNames(), true);
                                 sqlDb.createTable("runtime", logEntries.get(0).getFieldNames(), false);
@@ -263,8 +267,8 @@ public class SdkRuntimeLog {
                     }
                 }
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage());
+        } catch (Exception exception) {
+            logger.error(exception.getMessage());
         }
     }
 
@@ -286,8 +290,8 @@ public class SdkRuntimeLog {
                 }
                 sqlDb.flushBuilders();
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage());
+        } catch (Exception exception) {
+            logger.error(exception.getMessage());
         }
     }
 
@@ -302,8 +306,8 @@ public class SdkRuntimeLog {
             for (VaultModel logEntry : logEntries) {
                 logEntry.set("vault_id", vaultId);
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage());
+        } catch (Exception exception) {
+            logger.error(exception.getMessage());
         }
     }
 }

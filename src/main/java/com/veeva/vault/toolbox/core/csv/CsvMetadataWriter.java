@@ -61,8 +61,8 @@ public class CsvMetadataWriter {
 				 OutputStreamWriter writer = new OutputStreamWriter(bufferedStream, StandardCharsets.UTF_8)) {
 				resultsWriter.writeValue(writer, outputRows);
 			}
-		} catch (Exception e) {
-			logger.error("Error writing CSV rows to {}: {}", outputFile, e.getMessage(), e);
+		} catch (Exception exception) {
+			logger.error("Error writing CSV rows to {}: {}", outputFile, exception.getMessage(), exception);
 		}
 	}
 }

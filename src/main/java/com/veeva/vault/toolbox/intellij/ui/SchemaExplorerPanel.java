@@ -6,7 +6,7 @@ import com.intellij.openapi.actionSystem.ActionToolbar;
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
-import com.intellij.openapi.fileEditor.FileEditorManager;
+import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.ide.CopyPasteManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.Messages;
@@ -91,6 +91,11 @@ public class SchemaExplorerPanel extends JPanel {
         tree.addMouseMotionListener(mouseListener);
 
         tree.addTreeExpansionListener(new javax.swing.event.TreeExpansionListener() {
+            /**
+             * Starts loading the expanded node's children when they are not cached yet.
+             *
+             * @param event the expansion event identifying the expanded node
+             */
             @Override
             public void treeExpanded(javax.swing.event.TreeExpansionEvent event) {
                 if (event.getPath().getLastPathComponent() instanceof ToolboxTreeNode node) {
@@ -98,6 +103,11 @@ public class SchemaExplorerPanel extends JPanel {
                 }
             }
 
+            /**
+             * Does nothing; collapsing a node needs no loading.
+             *
+             * @param event the collapse event
+             */
             @Override
             public void treeCollapsed(javax.swing.event.TreeExpansionEvent event) {
             }
@@ -111,9 +121,26 @@ public class SchemaExplorerPanel extends JPanel {
         add(statusLabel, BorderLayout.SOUTH);
 
         filterField.addDocumentListener(new DocumentListener() {
-            @Override public void insertUpdate(DocumentEvent e) { rebuild(); }
-            @Override public void removeUpdate(DocumentEvent e) { rebuild(); }
-            @Override public void changedUpdate(DocumentEvent e) { rebuild(); }
+            /**
+             * Rebuilds the tree with the new filter text after characters are typed.
+             *
+             * @param event the document change
+             */
+            @Override public void insertUpdate(DocumentEvent event) { rebuild(); }
+
+            /**
+             * Rebuilds the tree with the new filter text after characters are deleted.
+             *
+             * @param event the document change
+             */
+            @Override public void removeUpdate(DocumentEvent event) { rebuild(); }
+
+            /**
+             * Rebuilds the tree after an attribute change in the filter document.
+             *
+             * @param event the document change
+             */
+            @Override public void changedUpdate(DocumentEvent event) { rebuild(); }
         });
 
         if (metadataService != null) {
@@ -131,8 +158,13 @@ public class SchemaExplorerPanel extends JPanel {
     private JComponent createToolbar() {
         DefaultActionGroup group = new DefaultActionGroup();
         group.add(new AnAction("Refresh Schema", "Reload schema from the connected vault", AllIcons.Actions.Refresh) {
+            /**
+             * Starts a forced background reload of the schema from the connected Vault.
+             *
+             * @param event the action event
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 if (metadataService != null) {
                     metadataService.refreshAsync(true);
                 }
@@ -141,7 +173,7 @@ public class SchemaExplorerPanel extends JPanel {
         ActionToolbar toolbar = ActionManager.getInstance().createActionToolbar("SchemaExplorerToolbar", group, true);
         toolbar.setTargetComponent(this);
 
-        filterField.getTextEditor().getEmptyText().setText("Filter objects, picklists, component types…");
+        filterField.getTextEditor().getEmptyText().setText("Filter objects, picklists, component types");
 
         JPanel north = new JPanel(new BorderLayout());
         north.add(filterField, BorderLayout.CENTER);
@@ -229,7 +261,7 @@ public class SchemaExplorerPanel extends JPanel {
                     objectNode.add(relationships);
                 }
             } else {
-                objectNode.add(leaf(NodeKey.placeholder(name), "Loading fields…", ToolboxIcons.Code));
+                objectNode.add(leaf(NodeKey.placeholder(name), "Loading fields", ToolboxIcons.Code));
             }
             parent.add(objectNode);
             count++;
@@ -259,7 +291,7 @@ public class SchemaExplorerPanel extends JPanel {
                     }
                 }
             } else {
-                picklistNode.add(leaf(NodeKey.placeholder(name), "Loading values…", ToolboxIcons.Json));
+                picklistNode.add(leaf(NodeKey.placeholder(name), "Loading values", ToolboxIcons.Json));
             }
             parent.add(picklistNode);
             count++;
@@ -300,16 +332,16 @@ public class SchemaExplorerPanel extends JPanel {
      * @return the label
      */
     private String fieldLabel(FieldMeta field) {
-        StringBuilder sb = new StringBuilder(field.getName());
+        StringBuilder label = new StringBuilder(field.getName());
         if (field.getType() != null) {
-            sb.append(" : ").append(field.getType());
+            label.append(" : ").append(field.getType());
         }
         if (field.getReferencedObject() != null) {
-            sb.append(" → ").append(field.getReferencedObject());
+            label.append(" → ").append(field.getReferencedObject());
         } else if (field.getPicklist() != null) {
-            sb.append(" → ").append(field.getPicklist());
+            label.append(" → ").append(field.getPicklist());
         }
-        return sb.toString();
+        return label.toString();
     }
 
     /**
@@ -355,7 +387,7 @@ public class SchemaExplorerPanel extends JPanel {
                     }
                 }
             } else {
-                typeNode.add(leaf(NodeKey.placeholder(typeName), "Loading attributes…", ToolboxIcons.Code));
+                typeNode.add(leaf(NodeKey.placeholder(typeName), "Loading attributes", ToolboxIcons.Code));
             }
             parent.add(typeNode);
             count++;
@@ -452,13 +484,13 @@ public class SchemaExplorerPanel extends JPanel {
      * @return the stable key
      */
     private String pathKey(TreePath path) {
-        StringBuilder sb = new StringBuilder();
+        StringBuilder stableKey = new StringBuilder();
         for (Object component : path.getPath()) {
             if (component instanceof ToolboxTreeNode node && node.getUserObject() instanceof NodeKey key) {
-                sb.append('/').append(key.stableId());
+                stableKey.append('/').append(key.stableId());
             }
         }
-        return sb.toString();
+        return stableKey.toString();
     }
 
     /**
@@ -518,14 +550,25 @@ public class SchemaExplorerPanel extends JPanel {
         }
     }
 
+    /**
+     * Mouse handling for the schema tree: opens the login tab when the "connect" link is
+     * clicked while disconnected, shows a hand cursor over that link, selects a range of
+     * rows when the left button is dragged, and shows the context menu on popup triggers.
+     */
     private class SchemaMouseListener extends MouseAdapter {
         private boolean isDragging = false;
         private int dragStartRow = -1;
 
+        /**
+         * Switches to the login tab when the "connect to a vault" node is single-clicked
+         * while no Vault is connected.
+         *
+         * @param event the mouse click
+         */
         @Override
-        public void mouseClicked(MouseEvent e) {
-            if (SwingUtilities.isLeftMouseButton(e) && e.getClickCount() == 1) {
-                TreePath path = tree.getPathForLocation(e.getX(), e.getY());
+        public void mouseClicked(MouseEvent event) {
+            if (SwingUtilities.isLeftMouseButton(event) && event.getClickCount() == 1) {
+                TreePath path = tree.getPathForLocation(event.getX(), event.getY());
                 if (path != null) {
                     if (path.getLastPathComponent() instanceof ToolboxTreeNode node) {
                         if (node.getUserObject() instanceof NodeKey key) {
@@ -538,9 +581,15 @@ public class SchemaExplorerPanel extends JPanel {
             }
         }
 
+        /**
+         * Shows a hand cursor over the "connect to a vault" node while no Vault is
+         * connected, and the default cursor elsewhere.
+         *
+         * @param event the mouse movement
+         */
         @Override
-        public void mouseMoved(MouseEvent e) {
-            TreePath path = tree.getPathForLocation(e.getX(), e.getY());
+        public void mouseMoved(MouseEvent event) {
+            TreePath path = tree.getPathForLocation(event.getX(), event.getY());
             boolean isLink = false;
             if (path != null) {
                 if (path.getLastPathComponent() instanceof ToolboxTreeNode node) {
@@ -558,26 +607,43 @@ public class SchemaExplorerPanel extends JPanel {
             }
         }
 
+        /**
+         * Shows the context menu on a popup trigger; otherwise, for the left button,
+         * records the pressed row as the start of a drag selection.
+         *
+         * @param event the mouse press
+         */
         @Override
-        public void mousePressed(MouseEvent e) {
-            handlePopup(e);
-            if (!e.isPopupTrigger() && SwingUtilities.isLeftMouseButton(e)) {
+        public void mousePressed(MouseEvent event) {
+            handlePopup(event);
+            if (!event.isPopupTrigger() && SwingUtilities.isLeftMouseButton(event)) {
                 isDragging = true;
-                dragStartRow = tree.getRowForLocation(e.getX(), e.getY());
+                dragStartRow = tree.getRowForLocation(event.getX(), event.getY());
             }
         }
 
+        /**
+         * Shows the context menu on a popup trigger and ends any drag selection.
+         *
+         * @param event the mouse release
+         */
         @Override
-        public void mouseReleased(MouseEvent e) {
-            handlePopup(e);
+        public void mouseReleased(MouseEvent event) {
+            handlePopup(event);
             isDragging = false;
             dragStartRow = -1;
         }
 
+        /**
+         * Selects every row from the drag start to the row under the pointer and scrolls
+         * that row into view.
+         *
+         * @param event the mouse drag
+         */
         @Override
-        public void mouseDragged(MouseEvent e) {
+        public void mouseDragged(MouseEvent event) {
             if (isDragging && dragStartRow >= 0) {
-                int currentRow = tree.getClosestRowForLocation(e.getX(), e.getY());
+                int currentRow = tree.getClosestRowForLocation(event.getX(), event.getY());
                 if (currentRow >= 0) {
                     tree.setSelectionInterval(dragStartRow, currentRow);
                     Rectangle bounds = tree.getRowBounds(currentRow);
@@ -589,15 +655,18 @@ public class SchemaExplorerPanel extends JPanel {
         }
 
         /**
-         * Handles the popup menu for the tree.
+         * Shows the context menu for the selection when the event is a popup trigger,
+         * first selecting the node under the pointer if it is not already selected. The
+         * menu offers VQL console queries for an object or selected fields, opening the
+         * extracted MDL definition, and finding usages in MDL.
          *
-         * @param e the mouse event
+         * @param event the mouse event
          */
-        private void handlePopup(MouseEvent e) {
-            if (!e.isPopupTrigger()) {
+        private void handlePopup(MouseEvent event) {
+            if (!event.isPopupTrigger()) {
                 return;
             }
-            TreePath path = tree.getPathForLocation(e.getX(), e.getY());
+            TreePath path = tree.getPathForLocation(event.getX(), event.getY());
             if (path != null && !tree.isPathSelected(path)) {
                 tree.setSelectionPath(path);
             }
@@ -612,24 +681,42 @@ public class SchemaExplorerPanel extends JPanel {
 
             if (single && key != null && key.kind == NodeKey.Kind.OBJECT) {
                 group.add(new AnAction("Open in VQL Console") {
+                    /**
+                     * Opens the VQL console with a query of the object's id and name.
+                     *
+                     * @param actionEvent the action event
+                     */
                     @Override
-                    public void actionPerformed(@NotNull AnActionEvent a) {
+                    public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                         openVql(selectFrom("id, name__v", key.name));
                     }
                 });
 
                 group.add(new AnAction("Query All Fields in VQL Console") {
+                    /**
+                     * Opens the VQL console with a query of every field of the object,
+                     * first loading the object's fields under a modal progress dialog
+                     * if they are not cached yet.
+                     *
+                     * @param actionEvent the action event
+                     */
                     @Override
-                    public void actionPerformed(@NotNull AnActionEvent a) {
+                    public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                         if (metadataService != null) {
                             MetadataIndex index = metadataService.getIndex();
                             if (!index.fieldsLoaded(key.name)) {
                                 com.intellij.openapi.progress.ProgressManager.getInstance().run(
                                     new com.intellij.openapi.progress.Task.Modal(project, "Loading Metadata", false) {
+                                        /**
+                                         * Fetches the object's fields from Vault while
+                                         * showing an indeterminate progress indicator.
+                                         *
+                                         * @param indicator the progress indicator for the modal task
+                                         */
                                         @Override
                                         public void run(@org.jetbrains.annotations.NotNull com.intellij.openapi.progress.ProgressIndicator indicator) {
                                             indicator.setIndeterminate(true);
-                                            indicator.setText("Retrieving metadata for " + key.name + "...");
+                                            indicator.setText("Retrieving metadata for " + key.name);
                                             metadataService.ensureObjectFieldsLoadedSync(key.name);
                                         }
                                     }
@@ -646,8 +733,13 @@ public class SchemaExplorerPanel extends JPanel {
                 String label = "Query Selected Field" + (fieldSelection.fields.size() == 1 ? "" : "s")
                         + " in VQL Console (" + fieldSelection.fields.size() + ")";
                 group.add(new AnAction(label) {
+                    /**
+                     * Opens the VQL console with a query of the selected fields.
+                     *
+                     * @param actionEvent the action event
+                     */
                     @Override
-                    public void actionPerformed(@NotNull AnActionEvent a) {
+                    public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                         openVql(selectFrom(String.join(", ", fieldSelection.fields), fieldSelection.object));
                     }
                 });
@@ -657,16 +749,26 @@ public class SchemaExplorerPanel extends JPanel {
                 String definitionFolder = definitionFolderFor(key);
                 if (definitionFolder != null) {
                     group.add(new AnAction("Open Definition (extracted MDL)") {
+                        /**
+                         * Opens the component's extracted MDL file in the editor.
+                         *
+                         * @param actionEvent the action event
+                         */
                         @Override
-                        public void actionPerformed(@NotNull AnActionEvent a) {
+                        public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                             openDefinition(definitionFolder, key.name);
                         }
                     });
                 }
 
                 group.add(new AnAction("Find Usages in MDL") {
+                    /**
+                     * Searches the project's MDL files for references to the component.
+                     *
+                     * @param actionEvent the action event
+                     */
                     @Override
-                    public void actionPerformed(@NotNull AnActionEvent a) {
+                    public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                         MdlUsageSearch.findInMdl(project, tree, key.name);
                     }
                 });
@@ -674,15 +776,24 @@ public class SchemaExplorerPanel extends JPanel {
 
             if (group.getChildrenCount() > 0) {
                 com.intellij.openapi.actionSystem.ActionPopupMenu menu = ActionManager.getInstance().createActionPopupMenu("SchemaExplorerPopup", group);
-                menu.getComponent().show(tree, e.getX(), e.getY());
+                menu.getComponent().show(tree, event.getX(), event.getY());
             }
         }
     }
 
+    /**
+     * A set of selected field names that all belong to one object.
+     */
     private static final class FieldSelection {
         private final String object;
         private final List<String> fields;
 
+        /**
+         * Creates a field selection.
+         *
+         * @param object the name of the object that owns the fields
+         * @param fields the selected field names
+         */
         FieldSelection(String object, List<String> fields) {
             this.object = object;
             this.fields = fields;
@@ -824,7 +935,7 @@ public class SchemaExplorerPanel extends JPanel {
             kind = NodeKey.Kind.PICKLIST;
         } else {
             Messages.showInfoMessage(project,
-                    "'" + name + "' is not a known object or picklist in the connected vault.", "Reveal in Schema");
+                    "'" + name + "' isn't an object or picklist in the connected Vault.", "Reveal in Schema");
             return;
         }
 
@@ -913,7 +1024,7 @@ public class SchemaExplorerPanel extends JPanel {
                     "Open Definition");
             return;
         }
-        FileEditorManager.getInstance(project).openFile(virtualFile, true);
+        new OpenFileDescriptor(project, virtualFile).navigate(true);
     }
 
     /**
@@ -925,29 +1036,124 @@ public class SchemaExplorerPanel extends JPanel {
         CopyPasteManager.getInstance().setContents(new StringSelection(text));
     }
 
+    /**
+     * The user object stored on each schema tree node: what kind of node it is and the
+     * name or identifier it stands for.
+     */
     private static final class NodeKey {
+        /**
+         * The kinds of schema tree node.
+         */
         enum Kind { INFO, CATEGORY, FOLDER, OBJECT, PICKLIST, TYPE, FIELD, RELATIONSHIP, VALUE, ATTRIBUTE, PLACEHOLDER }
 
         private final Kind kind;
         private final String name;
 
+        /**
+         * Creates a node key.
+         *
+         * @param kind the kind of node
+         * @param name the name or identifier the node stands for
+         */
         private NodeKey(Kind kind, String name) {
             this.kind = kind;
             this.name = name;
         }
 
+        /**
+         * Creates the key for the "connect to a vault" message node.
+         *
+         * @return the info node key
+         */
         static NodeKey info() { return new NodeKey(Kind.INFO, "info"); }
+
+        /**
+         * Creates the key for a top-level category such as Objects or Picklists.
+         *
+         * @param id the category identifier
+         * @return the category node key
+         */
         static NodeKey category(String id) { return new NodeKey(Kind.CATEGORY, id); }
+
+        /**
+         * Creates the key for a grouping folder under an object, such as its fields.
+         *
+         * @param id the folder identifier, unique across objects
+         * @return the folder node key
+         */
         static NodeKey folder(String id) { return new NodeKey(Kind.FOLDER, id); }
+
+        /**
+         * Creates the key for a Vault object node.
+         *
+         * @param name the object name
+         * @return the object node key
+         */
         static NodeKey object(String name) { return new NodeKey(Kind.OBJECT, name); }
+
+        /**
+         * Creates the key for a picklist node.
+         *
+         * @param name the picklist name
+         * @return the picklist node key
+         */
         static NodeKey picklist(String name) { return new NodeKey(Kind.PICKLIST, name); }
+
+        /**
+         * Creates the key for a component type node.
+         *
+         * @param name the component type name
+         * @return the component type node key
+         */
         static NodeKey type(String name) { return new NodeKey(Kind.TYPE, name); }
+
+        /**
+         * Creates the key for an object field node.
+         *
+         * @param name the field name
+         * @return the field node key
+         */
         static NodeKey field(String name) { return new NodeKey(Kind.FIELD, name); }
+
+        /**
+         * Creates the key for an object relationship node.
+         *
+         * @param name the relationship name
+         * @return the relationship node key
+         */
         static NodeKey relationship(String name) { return new NodeKey(Kind.RELATIONSHIP, name); }
+
+        /**
+         * Creates the key for a picklist value node.
+         *
+         * @param name the picklist value name
+         * @return the picklist value node key
+         */
         static NodeKey value(String name) { return new NodeKey(Kind.VALUE, name); }
+
+        /**
+         * Creates the key for a component type attribute node.
+         *
+         * @param name the attribute name
+         * @return the attribute node key
+         */
         static NodeKey attribute(String name) { return new NodeKey(Kind.ATTRIBUTE, name); }
+
+        /**
+         * Creates the key for a "loading" placeholder shown while children are fetched.
+         *
+         * @param id the name of the parent whose children are loading
+         * @return the placeholder node key
+         */
         static NodeKey placeholder(String id) { return new NodeKey(Kind.PLACEHOLDER, id); }
 
+        /**
+         * Reports whether the node names a schema element that context-menu actions can
+         * apply to, as opposed to a category, folder, message, or placeholder.
+         *
+         * @return {@code true} for objects, picklists, component types, fields,
+         *         relationships, picklist values, and attributes
+         */
         boolean isActionable() {
             switch (kind) {
                 case OBJECT:
@@ -963,10 +1169,21 @@ public class SchemaExplorerPanel extends JPanel {
             }
         }
 
+        /**
+         * Returns an identifier combining kind and name, used to remember which nodes
+         * were expanded across tree rebuilds.
+         *
+         * @return the identifier in the form {@code KIND:name}
+         */
         String stableId() {
             return kind + ":" + name;
         }
 
+        /**
+         * Returns the node's name.
+         *
+         * @return the name or identifier the node stands for
+         */
         @Override
         public String toString() {
             return name;

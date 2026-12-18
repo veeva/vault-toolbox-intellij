@@ -54,7 +54,7 @@ public final class VaultSettings implements PersistentStateComponent<VaultSettin
 	 */
 	public Vault getActiveVault() {
 		return vaults.values().stream()
-				.filter(v -> v != null && v.isActive())
+				.filter(storedVault -> storedVault != null && storedVault.isActive())
 				.findFirst()
 				.orElse(null);
 	}
@@ -62,14 +62,20 @@ public final class VaultSettings implements PersistentStateComponent<VaultSettin
 	/**
 	 * Adds or updates a vault entry. If the supplied vault is active, any other
 	 * vaults previously marked active are deactivated to enforce a single active vault.
+	 * An entry without an API version keeps the version chosen for the entry it replaces,
+	 * because sign-ins replace the entry and the choice belongs to the Vault, not the sign-in.
 	 *
 	 * @param vault the vault to add or update
 	 */
 	public void addVault(Vault vault) {
+		Vault replaced = vaults.get(vault.getVaultDNS());
+		if (vault.getApiVersion() == null && replaced != null) {
+			vault.setApiVersion(replaced.getApiVersion());
+		}
 		if (vault.isActive()) {
 			vaults.values().stream()
-					.filter(v -> v != null && v.isActive() && !v.getVaultDNS().equals(vault.getVaultDNS()))
-					.forEach(v -> v.setActive(false));
+					.filter(otherVault -> otherVault != null && otherVault.isActive() && !otherVault.getVaultDNS().equals(vault.getVaultDNS()))
+					.forEach(otherVault -> otherVault.setActive(false));
 		}
 		vaults.put(vault.getVaultDNS(), vault);
 	}
@@ -99,12 +105,22 @@ public final class VaultSettings implements PersistentStateComponent<VaultSettin
 		vaults.remove(vault.getVaultDNS());
 	}
 
+	/**
+	 * Returns this component as the state to save in {@code veeva-vault.xml}.
+	 *
+	 * @return this component
+	 */
 	@Nullable
 	@Override
 	public VaultSettings getState() {
 		return this;
 	}
 
+	/**
+	 * Copies the saved state into this component.
+	 *
+	 * @param vaultSettings the state read from {@code veeva-vault.xml}
+	 */
 	@Override
 	public void loadState(VaultSettings vaultSettings) {
 		XmlSerializerUtil.copyBean(vaultSettings, this);

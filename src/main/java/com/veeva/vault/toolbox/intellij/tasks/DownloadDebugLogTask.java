@@ -10,7 +10,6 @@ import com.veeva.vault.toolbox.core.logs.sdk.SdkDebugLog;
 import com.veeva.vault.toolbox.core.utils.FileIO;
 import com.veeva.vault.vapil.api.model.common.SdkDebugSession;
 import com.veeva.vault.vapil.api.model.response.VaultResponse;
-import com.veeva.vault.vapil.api.request.AuthenticationRequest;
 import org.apache.commons.io.FileUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -59,9 +58,7 @@ public class DownloadDebugLogTask extends ToolboxTask {
     @Override
     public void run(@NotNull ProgressIndicator indicator) {
         try {
-            VaultResponse authCheck = toolboxProject.getVaultClient()
-                    .newRequest(AuthenticationRequest.class)
-                    .sessionKeepAlive();
+            VaultResponse authCheck = toolboxProject.verifyConnection();
 
             if (toolboxProject.handleSessionExpiration(authCheck)) {
                 return;
@@ -78,11 +75,11 @@ public class DownloadDebugLogTask extends ToolboxTask {
             ApplicationManager.getApplication().invokeLater(() ->
                     VirtualFileManager.getInstance().syncRefresh());
             isSuccess = true;
-        } catch (Exception e) {
-            if (toolboxProject.handleSessionExpiration(e)) {
+        } catch (Exception downloadFailure) {
+            if (toolboxProject.handleSessionExpiration(downloadFailure)) {
                 return;
             }
-            logger.error(e.getMessage(), e);
+            logger.error(downloadFailure.getMessage(), downloadFailure);
         }
     }
 
@@ -102,8 +99,8 @@ public class DownloadDebugLogTask extends ToolboxTask {
         if (sessionDirectory.exists()) {
             try {
                 FileUtils.deleteDirectory(sessionDirectory);
-            } catch (Exception ex) {
-                logger.error("Failed to clean up existing session directory: " + sessionDirectory.getName(), ex);
+            } catch (Exception cleanupFailure) {
+                logger.error("Failed to clean up existing session directory: " + sessionDirectory.getName(), cleanupFailure);
             }
         }
         FileIO.makeDirectories(sessionDirectory);
@@ -120,8 +117,8 @@ public class DownloadDebugLogTask extends ToolboxTask {
 
         try {
             FileIO.unzipFiles(outputFile, sessionDirectory);
-        } catch (Exception ex) {
-            logger.error("Failed to automatically extract debug log zip file for session: " + session.getId(), ex);
+        } catch (Exception extractFailure) {
+            logger.error("Failed to automatically extract debug log zip file for session: " + session.getId(), extractFailure);
         }
         
         return sessionDirectory;
@@ -139,7 +136,7 @@ public class DownloadDebugLogTask extends ToolboxTask {
         if (onComplete != null) {
             onComplete.run();
         }
-        VirtualFile vDir = VfsUtil.findFileByIoFile(debugLogDirectory, true);
-        selectInProjectView(vDir);
+        VirtualFile virtualDebugLogDirectory = VfsUtil.findFileByIoFile(debugLogDirectory, true);
+        selectInProjectView(virtualDebugLogDirectory);
     }
 }

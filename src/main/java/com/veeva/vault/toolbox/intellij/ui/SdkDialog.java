@@ -16,21 +16,40 @@ import java.awt.*;
  */
 public class SdkDialog extends DialogWrapper {
 
+    /**
+     * SDK operations this dialog can confirm, each with the label used for the confirm button.
+     */
     public enum ActionType {
         DOWNLOAD("DOWNLOAD", "Download");
 
         private final String label;
         private final String typeName;
 
+        /**
+         * Creates an action type.
+         *
+         * @param typeName The internal name of the action.
+         * @param label    The text shown on the confirm button.
+         */
         ActionType(String typeName, String label) {
             this.typeName = typeName;
             this.label = label;
         }
 
+        /**
+         * Returns the internal name of the action.
+         *
+         * @return The action's type name.
+         */
         public String getTypeName() {
             return typeName;
         }
 
+        /**
+         * Returns the text shown on the confirm button.
+         *
+         * @return The button label.
+         */
         public String getLabel() {
             return label;
         }
@@ -56,6 +75,11 @@ public class SdkDialog extends DialogWrapper {
         init();
     }
 
+    /**
+     * Delegates to the default validation; this dialog has no inputs to validate.
+     *
+     * @return The validation result from the parent dialog, or {@code null} when valid.
+     */
     @Override
     protected @Nullable ValidationInfo doValidate() {
         return super.doValidate();

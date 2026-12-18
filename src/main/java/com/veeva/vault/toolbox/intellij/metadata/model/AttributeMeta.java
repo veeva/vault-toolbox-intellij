@@ -18,6 +18,7 @@ public class AttributeMeta {
         return name;
     }
 
+    /** @param name the attribute API name */
     public void setName(String name) {
         this.name = name;
     }
@@ -27,6 +28,7 @@ public class AttributeMeta {
         return type;
     }
 
+    /** @param type the attribute data type, may be {@code null} */
     public void setType(String type) {
         this.type = type;
     }
@@ -36,6 +38,7 @@ public class AttributeMeta {
         return requiredness;
     }
 
+    /** @param requiredness the requiredness descriptor reported by Vault, may be {@code null} */
     public void setRequiredness(String requiredness) {
         this.requiredness = requiredness;
     }

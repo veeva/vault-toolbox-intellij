@@ -21,6 +21,14 @@ import org.jetbrains.annotations.NotNull;
  */
 public class MdlFormattingModelBuilder implements FormattingModelBuilder {
 
+    /**
+     * Builds the MDL spacing rules: single spaces around commands, operators and names, no
+     * spaces inside attribute parentheses, line breaks between command items and after XML
+     * tokens, and a blank line after each command list.
+     *
+     * @param settings the code style settings the rules apply to
+     * @return the configured spacing builder
+     */
     private static SpacingBuilder createSpaceBuilder(CodeStyleSettings settings) {
         SpacingBuilder spacingBuilder = new SpacingBuilder(settings, MdlLanguage.INSTANCE);
 
@@ -52,6 +60,13 @@ public class MdlFormattingModelBuilder implements FormattingModelBuilder {
         return spacingBuilder;
     }
 
+    /**
+     * Creates the formatting model for an MDL file, rooted at an unindented {@link MdlBlock}
+     * that carries the MDL spacing rules.
+     *
+     * @param formattingContext the context holding the file, root node and code style settings
+     * @return the formatting model for the file
+     */
     @Override
     public @NotNull FormattingModel createModel(@NotNull FormattingContext formattingContext) {
         final CodeStyleSettings codeStyleSettings = formattingContext.getCodeStyleSettings();

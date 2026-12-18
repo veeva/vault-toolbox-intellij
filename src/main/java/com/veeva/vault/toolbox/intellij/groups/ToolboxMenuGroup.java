@@ -28,8 +28,8 @@ public class ToolboxMenuGroup extends DefaultActionGroup {
         try {
             updateState(anActionEvent);
             updatePresentation(anActionEvent);
-        } catch (Exception e) {
-            logger.error("Error updating Toolbox menu group", e);
+        } catch (Exception exception) {
+            logger.error("Error updating Toolbox menu group", exception);
         }
     }
 

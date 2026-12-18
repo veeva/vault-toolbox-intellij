@@ -12,6 +12,7 @@ import org.jetbrains.annotations.Nullable;
  */
 public class VqlSyntaxHighlighterFactory extends SyntaxHighlighterFactory {
 
+    /** Returns a new VQL syntax highlighter; the project and file are not used. */
     @NotNull
     @Override
     public SyntaxHighlighter getSyntaxHighlighter(@Nullable Project project, @Nullable VirtualFile virtualFile) {

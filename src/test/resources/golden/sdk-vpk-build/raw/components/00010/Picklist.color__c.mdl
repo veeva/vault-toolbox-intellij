@@ -1,0 +1,12 @@
+RECREATE Picklist color__c (
+   label('Color'),
+   active(true),
+   PicklistValue red__c(
+      label('Red'),
+      active(true),
+      order(0)),
+   PicklistValue blue__c(
+      label('Blue'),
+      active(true),
+      order(1))
+);

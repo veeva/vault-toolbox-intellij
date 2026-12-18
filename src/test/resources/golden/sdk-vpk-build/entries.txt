@@ -1,0 +1,6 @@
+components/00010/Picklist.color__c.md5
+components/00010/Picklist.color__c.mdl
+components/00020/Object.sample__c.mdl
+components/00020/Object.sample__c.xml
+javasdk/src/main/java/com/veeva/vault/custom/jobs/HelloJob.java
+vaultpackage.xml

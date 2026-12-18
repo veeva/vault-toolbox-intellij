@@ -1,5 +1,7 @@
 package com.veeva.vault.toolbox.intellij.ui;
 
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.ui.DialogWrapper;
 import com.intellij.ui.components.JBPanel;
 import com.intellij.ui.components.JBScrollPane;
@@ -8,6 +10,8 @@ import com.veeva.vault.toolbox.intellij.project.ToolboxProject;
 import com.veeva.vault.vapil.api.model.response.QueryResponse;
 import com.veeva.vault.vapil.api.request.QueryRequest;
 import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.swing.*;
 import javax.swing.table.DefaultTableModel;
@@ -21,6 +25,7 @@ import java.util.List;
  * Fetches available classes from Vault and allows the user to select them via a table.
  */
 public class ClassFilterDialog extends DialogWrapper {
+    private static final Logger logger = LoggerFactory.getLogger(ClassFilterDialog.class);
     private final ToolboxProject toolboxProject;
     private JBTable table;
     private DefaultTableModel tableModel;
@@ -51,6 +56,12 @@ public class ClassFilterDialog extends DialogWrapper {
 
         String[] columnNames = {"Select", "Name", "Code Type"};
         tableModel = new DefaultTableModel(columnNames, 0) {
+            /**
+             * Reports the Select column as Boolean so it renders as a checkbox.
+             *
+             * @param columnIndex the model column index
+             * @return the class used to render the column
+             */
             @Override
             public Class<?> getColumnClass(int columnIndex) {
                 if (columnIndex == 0) {
@@ -59,6 +70,13 @@ public class ClassFilterDialog extends DialogWrapper {
                 return super.getColumnClass(columnIndex);
             }
 
+            /**
+             * Allows editing only the Select checkbox column.
+             *
+             * @param row    the row index
+             * @param column the column index
+             * @return {@code true} only for the Select column
+             */
             @Override
             public boolean isCellEditable(int row, int column) {
                 return column == 0;
@@ -66,6 +84,7 @@ public class ClassFilterDialog extends DialogWrapper {
         };
 
         table = new JBTable(tableModel);
+        table.getEmptyText().setText("Loading classes");
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
         table.setAutoCreateRowSorter(true);
 
@@ -82,29 +101,46 @@ public class ClassFilterDialog extends DialogWrapper {
     }
 
     /**
-     * Asynchronously loads the list of classes from Vault.
+     * Loads the custom classes from Vault on a pooled thread and fills the table. While they load, the
+     * empty table says so; it also says so when loading failed or Vault has no custom classes.
      */
     private void loadClasses() {
-        new Thread(() -> {
-            if (toolboxProject.prepareRequest()) {
-                QueryRequest request = toolboxProject.getVaultClient().newRequest(QueryRequest.class);
-                QueryResponse response = request.query("SELECT component_name__v, component_type__v FROM vault_component__v WHERE component_name__v LIKE 'com.veeva.vault.custom%' ORDER BY component_name__v");
-
-                if (response != null && !response.isFailure()) {
-                    SwingUtilities.invokeLater(() -> {
-                        tableModel.setRowCount(0);
-                        for (QueryResponse.QueryResult result : response.getData()) {
-                            tableModel.addRow(new Object[]{
-                                    false,
-                                    result.getString("component_name__v"),
-                                    result.getString("component_type__v")
-                            });
-                        }
-                        TableUtils.autoResizeColumns(table);
-                    });
+        ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            QueryResponse loadedResponse = null;
+            try {
+                if (toolboxProject.prepareRequestFromBackground()) {
+                    QueryRequest request = toolboxProject.getVaultClient().newRequest(QueryRequest.class);
+                    QueryResponse response = request.query("SELECT component_name__v, component_type__v FROM vault_component__v WHERE component_name__v LIKE 'com.veeva.vault.custom%' ORDER BY component_name__v");
+                    if (!toolboxProject.handleSessionExpiration(response) && response != null && !response.isFailure()) {
+                        loadedResponse = response;
+                    }
                 }
+            } catch (Exception loadFailure) {
+                logger.error("Couldn't load custom classes", loadFailure);
             }
-        }).start();
+            QueryResponse finalResponse = loadedResponse;
+            ApplicationManager.getApplication().invokeLater(() -> {
+                if (isDisposed()) {
+                    return;
+                }
+                tableModel.setRowCount(0);
+                if (finalResponse == null) {
+                    table.getEmptyText().setText("Couldn't load classes from Vault");
+                    return;
+                }
+                table.getEmptyText().setText("No custom classes in this Vault");
+                if (finalResponse.getData() != null) {
+                    for (QueryResponse.QueryResult result : finalResponse.getData()) {
+                        tableModel.addRow(new Object[]{
+                                false,
+                                result.getString("component_name__v"),
+                                result.getString("component_type__v")
+                        });
+                    }
+                }
+                TableUtils.autoResizeColumns(table);
+            }, ModalityState.any());
+        });
     }
 
     /**

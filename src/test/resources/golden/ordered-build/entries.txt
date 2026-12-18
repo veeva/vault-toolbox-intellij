@@ -1,0 +1,11 @@
+components/00010/Picklist.color__c.md5
+components/00010/Picklist.color__c.mdl
+components/00020/Object.sample__c.mdl
+components/00020/Object.sample__c.xml
+components/00030/account_data.csv
+components/00030/account_data.xml
+javasdk/src/main/java/com/veeva/vault/custom/triggers/HelloTrigger.java
+vaultpackage.xml
+websdk/myapp/dist/app.js
+websdk/myapp/dist/index.html
+websdk/myapp/distribution-manifest.json

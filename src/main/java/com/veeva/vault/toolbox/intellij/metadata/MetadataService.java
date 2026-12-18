@@ -6,11 +6,14 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
+import com.intellij.openapi.progress.EmptyProgressIndicator;
+import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.PsiManager;
+import com.intellij.util.concurrency.AppExecutorUtil;
 import com.veeva.vault.toolbox.intellij.metadata.model.AttributeMeta;
 import com.veeva.vault.toolbox.intellij.metadata.model.ComponentTypeMeta;
 import com.veeva.vault.toolbox.intellij.metadata.model.FieldMeta;
@@ -25,6 +28,7 @@ import com.veeva.vault.vapil.api.model.common.ComponentType;
 import com.veeva.vault.vapil.api.model.metadata.VaultObject;
 import com.veeva.vault.vapil.api.model.metadata.VaultObjectField;
 import com.veeva.vault.vapil.api.model.response.MetaDataComponentTypeResponse;
+import com.veeva.vault.vapil.api.model.response.MetaDataObjectBulkResponse;
 import com.veeva.vault.vapil.api.model.response.MetaDataObjectResponse;
 import com.veeva.vault.vapil.api.model.response.PicklistValueResponse;
 import com.veeva.vault.vapil.api.request.MetaDataRequest;
@@ -35,12 +39,17 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /**
  * Project-level holder for the cached Vault metadata snapshot. Registered as a project
@@ -61,6 +70,16 @@ public final class MetadataService {
     private static final String CACHE_FILE = "metadata.json";
     /** Re-fetch eager metadata after this age on a non-forced refresh. */
     private static final long CACHE_TTL_MILLIS = 24L * 60 * 60 * 1000;
+    /**
+     * How many times a lazy loader fetches a slice when a newer snapshot replaces the one it
+     * started on, so the slice lands on the published snapshot instead of being lost.
+     */
+    private static final int MAX_LAZY_LOAD_ATTEMPTS = 2;
+    /**
+     * A snapshot whose fetch began less than this long ago is not checked for added or removed
+     * objects, because it was just loaded from Vault.
+     */
+    private static final long OBJECT_CHECK_MIN_AGE_MILLIS = 60L * 1000;
 
     private final Project project;
 
@@ -81,10 +100,32 @@ public final class MetadataService {
     /** UI listeners notified (on the EDT) whenever the snapshot changes. */
     private final List<Runnable> changeListeners = new CopyOnWriteArrayList<>();
 
+    /**
+     * Epoch millis when the plugin last changed the connected Vault's configuration (a deploy
+     * or drop), or {@code 0} when it has not. A snapshot whose fetch began before this moment
+     * may be missing what was just deployed.
+     */
+    private volatile long configurationChangedEpochMillis;
+
+    /** The object-list check in flight, shared by callers that ask while it runs. */
+    private final AtomicReference<CompletableFuture<Boolean>> objectListCheck = new AtomicReference<>();
+
+    /**
+     * Creates the service for a project; the platform calls this when the service is first
+     * requested.
+     *
+     * @param project the project this service belongs to
+     */
     public MetadataService(Project project) {
         this.project = project;
     }
 
+    /**
+     * Returns the project's metadata service.
+     *
+     * @param project the project
+     * @return the service registered for {@code project}
+     */
     public static MetadataService getInstance(Project project) {
         return project.getService(MetadataService.class);
     }
@@ -101,13 +142,10 @@ public final class MetadataService {
         changeListeners.add(listener);
     }
 
+    /** Unregisters a listener added with {@link #addChangeListener(Runnable)}. */
     public void removeChangeListener(Runnable listener) {
         changeListeners.remove(listener);
     }
-
-    // ---------------------------------------------------------------------------------------
-    // Connection lifecycle (wired from ToolboxProjectPanel's ConnectionListener)
-    // ---------------------------------------------------------------------------------------
 
     /** Invoked when a vault connection is established; refreshes the eager metadata. */
     public void onConnected() {
@@ -124,6 +162,127 @@ public final class MetadataService {
     }
 
     /**
+     * Records that a deploy or drop just changed the connected Vault's configuration and starts
+     * a forced background reload. Without this, newly deployed objects, fields, and picklists
+     * stay out of the Query Builder, Schema Explorer, and completion until the cache expires,
+     * because the cached snapshot is otherwise reused for {@link #CACHE_TTL_MILLIS}. The reload
+     * builds a fresh snapshot, so field lists of existing objects are fetched again on demand
+     * and pick up deployed fields too.
+     */
+    public void onVaultConfigurationChanged() {
+        configurationChangedEpochMillis = System.currentTimeMillis();
+        refreshAsync(true);
+    }
+
+    /**
+     * Tells whether the published snapshot was fetched before the plugin last changed the
+     * Vault's configuration, so it may be missing deployed components. Safe to call from the
+     * EDT.
+     *
+     * @return {@code true} when a reload is needed to see the latest deployed configuration
+     */
+    public boolean isOutdated() {
+        return isFetchedBefore(current.getMetadata(), configurationChangedEpochMillis);
+    }
+
+    /**
+     * Tells whether a snapshot's fetch began before a configuration change.
+     *
+     * @param metadata                        the snapshot to check, may be {@code null}
+     * @param configurationChangedEpochMillis epoch millis of the last configuration change, or
+     *                                        {@code 0} when there has been none
+     * @return {@code true} when the snapshot exists and its fetch began before the change
+     */
+    static boolean isFetchedBefore(VaultMetadata metadata, long configurationChangedEpochMillis) {
+        return metadata != null && metadata.getFetchedEpochMillis() < configurationChangedEpochMillis;
+    }
+
+    /**
+     * Rebuilds the eager metadata snapshot from Vault on the calling thread, ignoring cache
+     * freshness, and publishes it. Use it inside a modal task when the caller has to show the
+     * reloaded data as soon as the task ends. Performs network I/O, so never call it on the EDT.
+     *
+     * @param indicator the progress indicator of the calling task
+     */
+    public void reloadNow(ProgressIndicator indicator) {
+        new BuildMetadataIndexTask(project, true).run(indicator);
+    }
+
+    /**
+     * Compares Vault's object list with the cached one on a background thread and, when
+     * objects were added or removed, rebuilds the whole snapshot from Vault. Lets the Query
+     * Builder list objects deployed outside this plugin, such as from Vault Admin, at the cost
+     * of a single metadata call when nothing changed. A rebuild also refreshes picklists and
+     * component types and drops cached field lists, so they are fetched again on demand.
+     * Skips the check when no snapshot is loaded or the snapshot was just fetched, and shares
+     * the result with callers that ask while a check is already running.
+     *
+     * @return a future that completes with {@code true} when the snapshot was rebuilt and
+     * {@code false} when it was kept or the check failed; it never completes exceptionally
+     */
+    public CompletableFuture<Boolean> reloadIfObjectsChangedAsync() {
+        VaultMetadata snapshot = current.getMetadata();
+        if (snapshot == null || System.currentTimeMillis() - snapshot.getFetchedEpochMillis() < OBJECT_CHECK_MIN_AGE_MILLIS) {
+            return CompletableFuture.completedFuture(false);
+        }
+        CompletableFuture<Boolean> running = objectListCheck.get();
+        if (running != null && !running.isDone()) {
+            return running;
+        }
+        CompletableFuture<Boolean> check = CompletableFuture.supplyAsync(
+                () -> reloadIfObjectsChanged(snapshot), AppExecutorUtil.getAppExecutorService());
+        objectListCheck.set(check);
+        return check;
+    }
+
+    /**
+     * Fetches Vault's object list and rebuilds the snapshot when its object names differ from
+     * the given snapshot's. Performs network I/O, so it runs on a background thread.
+     *
+     * @param snapshot the snapshot to compare with
+     * @return {@code true} when the snapshot was rebuilt
+     */
+    private boolean reloadIfObjectsChanged(VaultMetadata snapshot) {
+        try {
+            ToolboxProject toolboxProject = ToolboxProject.getInstance(project);
+            if (toolboxProject == null || !toolboxProject.isConnected()) {
+                return false;
+            }
+            MetaDataObjectBulkResponse response = toolboxProject.getVaultClient()
+                    .newRequest(MetaDataRequest.class)
+                    .retrieveObjectCollection();
+            if (response == null || response.isFailure() || response.getObjects() == null) {
+                toolboxProject.handleSessionExpiration(response);
+                return false;
+            }
+            List<String> vaultObjectNames = response.getObjects().stream()
+                    .filter(object -> object != null && object.getName() != null)
+                    .map(VaultObject::getName)
+                    .toList();
+            if (hasSameObjectNames(snapshot.getObjectsByName().keySet(), vaultObjectNames)) {
+                return false;
+            }
+            reloadNow(new EmptyProgressIndicator());
+            return true;
+        } catch (Exception checkFailure) {
+            logger.warn("Failed to check Vault for added or removed objects", checkFailure);
+            return false;
+        }
+    }
+
+    /**
+     * Tells whether the cached object names and the names Vault returned are the same set,
+     * ignoring order.
+     *
+     * @param cachedObjectNames the object names in the cached snapshot
+     * @param vaultObjectNames  the object names Vault returned
+     * @return {@code true} when no object was added or removed
+     */
+    static boolean hasSameObjectNames(Collection<String> cachedObjectNames, Collection<String> vaultObjectNames) {
+        return new HashSet<>(cachedObjectNames).equals(new HashSet<>(vaultObjectNames));
+    }
+
+    /**
      * Launches a background build of the eager metadata snapshot.
      *
      * @param force when {@code true}, ignores cache freshness and re-fetches from Vault
@@ -136,10 +295,6 @@ public final class MetadataService {
         ProgressManager.getInstance().run(new BuildMetadataIndexTask(project, force));
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Called by BuildMetadataIndexTask (background thread)
-    // ---------------------------------------------------------------------------------------
-
     /** Records the vault id whose load is currently authoritative. */
     public void beginLoad(String vaultId) {
         this.expectedVaultId = vaultId;
@@ -151,29 +306,93 @@ public final class MetadataService {
     }
 
     /**
-     * Publishes a freshly built snapshot, unless a newer load for a different vault has since
-     * started. Triggers a re-highlight so squiggles reflect the new data.
+     * Publishes a freshly built snapshot and triggers a re-highlight so squiggles reflect the
+     * new data. Refuses the snapshot when no load is authoritative (the project disconnected
+     * since the load began), when a load for a different vault has since started, or when the
+     * published snapshot for the same vault was fetched later, so a slow older load cannot
+     * overwrite a newer one. A lazy slice republishes the current snapshot itself, which has
+     * the same fetch time, so it is accepted.
+     *
+     * @param metadata the snapshot to publish, may be {@code null}
+     * @return {@code true} when the snapshot was published, {@code false} when it was refused
      */
-    public void publish(VaultMetadata metadata) {
+    public synchronized boolean publish(VaultMetadata metadata) {
         if (metadata == null) {
-            return;
+            return false;
         }
-        if (expectedVaultId != null && !expectedVaultId.equals(metadata.getVaultId())) {
+        String authoritativeVaultId = expectedVaultId;
+        if (authoritativeVaultId == null || !authoritativeVaultId.equals(metadata.getVaultId())) {
             logger.debug("Discarding metadata for stale vault {}", metadata.getVaultId());
-            return;
+            return false;
+        }
+        if (isOlderThanPublished(metadata)) {
+            logger.debug("Discarding metadata older than the published snapshot for vault {}", metadata.getVaultId());
+            return false;
         }
         current = new MetadataIndexImpl(metadata);
         onPublished();
+        return true;
     }
 
+    /**
+     * Tells whether a snapshot was fetched before the published snapshot of the same vault.
+     *
+     * @param metadata the snapshot about to be published
+     * @return {@code true} when the published snapshot belongs to the same vault and was
+     * fetched later than the given one
+     */
+    private boolean isOlderThanPublished(VaultMetadata metadata) {
+        VaultMetadata published = current.getMetadata();
+        return published != null
+                && published.getVaultId() != null
+                && published.getVaultId().equals(metadata.getVaultId())
+                && metadata.getFetchedEpochMillis() < published.getFetchedEpochMillis();
+    }
+
+    /**
+     * Publishes the empty index, so completion and highlighting stop offering metadata from a Vault that is no
+     * longer connected, and notifies the listeners.
+     */
     private void publishEmpty() {
         current = MetadataIndexImpl.EMPTY;
         onPublished();
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Lazy component-type attribute loading (triggered from completion)
-    // ---------------------------------------------------------------------------------------
+    /**
+     * Publishes and saves a snapshot that a lazy loader has just filled in, but only while it
+     * is still the published snapshot. A lazy fetch can finish after a full reload has replaced
+     * the snapshot it started on, for example right after a deploy. Publishing the old snapshot
+     * then would bring back the pre-deploy object list and write it over the fresh disk cache.
+     * The snapshot is saved to disk only when {@link #publish(VaultMetadata)} accepts it; when
+     * it refuses, for example after a disconnect or a switch to another vault, fetching again
+     * would not help, so the caller is told to stop.
+     *
+     * @param snapshot the snapshot the lazy loader read and filled in
+     * @return {@code false} when a newer snapshot replaced it, {@code true} otherwise
+     */
+    private synchronized boolean publishLazySlice(VaultMetadata snapshot) {
+        if (current.getMetadata() != snapshot) {
+            return false;
+        }
+        if (publish(snapshot)) {
+            saveToDisk(snapshot);
+        }
+        return true;
+    }
+
+    /**
+     * Runs a lazy loader again when a newer snapshot replaced the one it filled in, so the
+     * slice is fetched for the published snapshot. Stops after {@link #MAX_LAZY_LOAD_ATTEMPTS}.
+     *
+     * @param load the loader; returns {@code false} only when its snapshot was replaced
+     */
+    private static void loadIntoCurrentSnapshot(BooleanSupplier load) {
+        for (int attempt = 1; attempt <= MAX_LAZY_LOAD_ATTEMPTS; attempt++) {
+            if (load.getAsBoolean()) {
+                return;
+            }
+        }
+    }
 
     /**
      * Ensures the attributes for the given component type are loaded, fetching them on a
@@ -193,34 +412,43 @@ public final class MetadataService {
         }
         ApplicationManager.getApplication().executeOnPooledThread(() -> {
             try {
-                doLoadComponentTypeAttributes(componentType);
-            } catch (Exception e) {
-                logger.warn("Failed to load attributes for component type {}", componentType, e);
+                loadIntoCurrentSnapshot(() -> doLoadComponentTypeAttributes(componentType));
+            } catch (Exception loadFailure) {
+                logger.warn("Failed to load attributes for component type {}", componentType, loadFailure);
             } finally {
                 loadingComponentTypes.remove(componentType);
             }
         });
     }
 
-    private void doLoadComponentTypeAttributes(String componentType) {
+    /**
+     * Fetches the component type's attributes from Vault and
+     * publishes them on the snapshot that was current when the fetch began. Skips the fetch
+     * when the slice is already loaded, the entity is unknown, or Vault is not connected.
+     *
+     * @param componentType the component type whose attributes to fetch
+     * @return {@code false} when a newer snapshot replaced the one the slice was added to, so
+     * the caller should fetch again; {@code true} otherwise
+     */
+    private boolean doLoadComponentTypeAttributes(String componentType) {
         VaultMetadata snapshot = current.getMetadata();
         if (snapshot == null) {
-            return;
+            return true;
         }
         ComponentTypeMeta meta = snapshot.getComponentTypesByName().get(componentType);
         if (meta == null || meta.isAttributesLoaded()) {
-            return;
+            return true;
         }
         ToolboxProject toolboxProject = ToolboxProject.getInstance(project);
         if (toolboxProject == null || !toolboxProject.isConnected()) {
-            return;
+            return true;
         }
         MetaDataComponentTypeResponse response = toolboxProject.getVaultClient()
                 .newRequest(MetaDataRequest.class)
                 .retrieveComponentTypeMetadata(componentType);
         if (response == null || response.isFailure() || response.getData() == null) {
             toolboxProject.handleSessionExpiration(response);
-            return;
+            return true;
         }
 
         Map<String, AttributeMeta> attributes = new LinkedHashMap<>();
@@ -240,8 +468,7 @@ public final class MetadataService {
 
         meta.setAttributesByName(attributes);
         meta.setAttributesLoaded(true);
-        publish(snapshot);
-        saveToDisk(snapshot);
+        return publishLazySlice(snapshot);
     }
 
     /**
@@ -260,7 +487,7 @@ public final class MetadataService {
             while (loadingObjects.contains(objectName)) {
                 try {
                     Thread.sleep(100);
-                } catch (InterruptedException e) {
+                } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     return;
                 }
@@ -268,9 +495,9 @@ public final class MetadataService {
             return;
         }
         try {
-            doLoadObjectFields(objectName);
-        } catch (Exception e) {
-            logger.warn("Failed to load fields for object {}", objectName, e);
+            loadIntoCurrentSnapshot(() -> doLoadObjectFields(objectName));
+        } catch (Exception loadFailure) {
+            logger.warn("Failed to load fields for object {}", objectName, loadFailure);
         } finally {
             loadingObjects.remove(objectName);
         }
@@ -293,34 +520,43 @@ public final class MetadataService {
         }
         ApplicationManager.getApplication().executeOnPooledThread(() -> {
             try {
-                doLoadObjectFields(objectName);
-            } catch (Exception e) {
-                logger.warn("Failed to load fields for object {}", objectName, e);
+                loadIntoCurrentSnapshot(() -> doLoadObjectFields(objectName));
+            } catch (Exception loadFailure) {
+                logger.warn("Failed to load fields for object {}", objectName, loadFailure);
             } finally {
                 loadingObjects.remove(objectName);
             }
         });
     }
 
-    private void doLoadObjectFields(String objectName) {
+    /**
+     * Fetches the object's fields and relationships from Vault and
+     * publishes them on the snapshot that was current when the fetch began. Skips the fetch
+     * when the slice is already loaded, the entity is unknown, or Vault is not connected.
+     *
+     * @param objectName the object whose fields and relationships to fetch
+     * @return {@code false} when a newer snapshot replaced the one the slice was added to, so
+     * the caller should fetch again; {@code true} otherwise
+     */
+    private boolean doLoadObjectFields(String objectName) {
         VaultMetadata snapshot = current.getMetadata();
         if (snapshot == null) {
-            return;
+            return true;
         }
         ObjectMeta meta = snapshot.getObjectsByName().get(objectName);
         if (meta == null || meta.isFieldsLoaded()) {
-            return;
+            return true;
         }
         ToolboxProject toolboxProject = ToolboxProject.getInstance(project);
         if (toolboxProject == null || !toolboxProject.isConnected()) {
-            return;
+            return true;
         }
         MetaDataObjectResponse response = toolboxProject.getVaultClient()
                 .newRequest(MetaDataRequest.class)
                 .retrieveObjectMetadata(objectName);
         if (response == null || response.isFailure() || response.getObject() == null) {
             toolboxProject.handleSessionExpiration(response);
-            return;
+            return true;
         }
         VaultObject object = response.getObject();
 
@@ -363,8 +599,7 @@ public final class MetadataService {
         meta.setFieldsByName(fields);
         meta.setRelationshipsByName(relationships);
         meta.setFieldsLoaded(true);
-        publish(snapshot);
-        saveToDisk(snapshot);
+        return publishLazySlice(snapshot);
     }
 
     /**
@@ -384,34 +619,43 @@ public final class MetadataService {
         }
         ApplicationManager.getApplication().executeOnPooledThread(() -> {
             try {
-                doLoadPicklistValues(picklistName);
-            } catch (Exception e) {
-                logger.warn("Failed to load values for picklist {}", picklistName, e);
+                loadIntoCurrentSnapshot(() -> doLoadPicklistValues(picklistName));
+            } catch (Exception loadFailure) {
+                logger.warn("Failed to load values for picklist {}", picklistName, loadFailure);
             } finally {
                 loadingPicklists.remove(picklistName);
             }
         });
     }
 
-    private void doLoadPicklistValues(String picklistName) {
+    /**
+     * Fetches the picklist's values from Vault and
+     * publishes them on the snapshot that was current when the fetch began. Skips the fetch
+     * when the slice is already loaded, the entity is unknown, or Vault is not connected.
+     *
+     * @param picklistName the picklist whose values to fetch
+     * @return {@code false} when a newer snapshot replaced the one the slice was added to, so
+     * the caller should fetch again; {@code true} otherwise
+     */
+    private boolean doLoadPicklistValues(String picklistName) {
         VaultMetadata snapshot = current.getMetadata();
         if (snapshot == null) {
-            return;
+            return true;
         }
         PicklistMeta meta = snapshot.getPicklistsByName().get(picklistName);
         if (meta == null || meta.isValuesLoaded()) {
-            return;
+            return true;
         }
         ToolboxProject toolboxProject = ToolboxProject.getInstance(project);
         if (toolboxProject == null || !toolboxProject.isConnected()) {
-            return;
+            return true;
         }
         PicklistValueResponse response = toolboxProject.getVaultClient()
                 .newRequest(PicklistRequest.class)
                 .retrievePicklistValues(picklistName);
         if (response == null || response.isFailure() || response.getPicklistValues() == null) {
             toolboxProject.handleSessionExpiration(response);
-            return;
+            return true;
         }
 
         Map<String, PicklistValueMeta> values = new LinkedHashMap<>();
@@ -427,13 +671,8 @@ public final class MetadataService {
 
         meta.setValuesByName(values);
         meta.setValuesLoaded(true);
-        publish(snapshot);
-        saveToDisk(snapshot);
+        return publishLazySlice(snapshot);
     }
-
-    // ---------------------------------------------------------------------------------------
-    // Disk cache
-    // ---------------------------------------------------------------------------------------
 
     /** @return the cache file for a vault id, or {@code null} if the MDL directory is unavailable. */
     public File cacheFile(String vaultId) {
@@ -460,8 +699,8 @@ public final class MetadataService {
                 return null;
             }
             return metadata;
-        } catch (Exception e) {
-            logger.warn("Failed to read metadata cache from {}", file, e);
+        } catch (Exception readFailure) {
+            logger.warn("Failed to read metadata cache from {}", file, readFailure);
             return null;
         }
     }
@@ -479,8 +718,8 @@ public final class MetadataService {
             String json = mapper().configure(SerializationFeature.INDENT_OUTPUT, true)
                     .writeValueAsString(metadata);
             FileUtils.writeStringToFile(file, json, StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            logger.warn("Failed to write metadata cache to {}", file, e);
+        } catch (Exception writeFailure) {
+            logger.warn("Failed to write metadata cache to {}", file, writeFailure);
         }
     }
 
@@ -506,8 +745,8 @@ public final class MetadataService {
             VirtualFile[] openFiles = FileEditorManager.getInstance(project).getOpenFiles();
             PsiManager psiManager = PsiManager.getInstance(project);
             ApplicationManager.getApplication().runReadAction(() -> {
-                for (VirtualFile vf : openFiles) {
-                    PsiFile psiFile = psiManager.findFile(vf);
+                for (VirtualFile openFile : openFiles) {
+                    PsiFile psiFile = psiManager.findFile(openFile);
                     if (psiFile != null) {
                         restartDaemon(daemonCodeAnalyzer, psiFile);
                     }
@@ -516,8 +755,8 @@ public final class MetadataService {
             for (Runnable listener : changeListeners) {
                 try {
                     listener.run();
-                } catch (Exception e) {
-                    logger.warn("Metadata change listener failed", e);
+                } catch (Exception listenerFailure) {
+                    logger.warn("Metadata change listener failed", listenerFailure);
                 }
             }
         });
@@ -529,23 +768,25 @@ public final class MetadataService {
      * form on earlier runtimes. The reflective dispatch keeps the compiled bytecode free
      * of a direct reference to the deprecated {@code restart(PsiFile)} signature, which
      * would otherwise surface as a plugin-verifier warning against newer IDE versions.
+     *
+     * @param analyzer the project's daemon code analyzer
+     * @param psiFile  the file to highlight again
      */
     private void restartDaemon(DaemonCodeAnalyzer analyzer, PsiFile psiFile) {
         try {
             analyzer.getClass()
                     .getMethod("restart", PsiFile.class, Object.class)
                     .invoke(analyzer, psiFile, "MetadataService");
-        } catch (NoSuchMethodException e) {
-            // restart(PsiFile, Object) was added in 2026.1; fall back to restart(PsiFile) on older runtimes
+        } catch (NoSuchMethodException olderRuntime) {
             try {
                 analyzer.getClass()
                         .getMethod("restart", PsiFile.class)
                         .invoke(analyzer, psiFile);
-            } catch (ReflectiveOperationException ex) {
-                logger.warn("Failed to restart daemon for {}", psiFile.getName(), ex);
+            } catch (ReflectiveOperationException restartFailure) {
+                logger.warn("Failed to restart daemon for {}", psiFile.getName(), restartFailure);
             }
-        } catch (ReflectiveOperationException e) {
-            logger.warn("Failed to restart daemon for {}", psiFile.getName(), e);
+        } catch (ReflectiveOperationException restartFailure) {
+            logger.warn("Failed to restart daemon for {}", psiFile.getName(), restartFailure);
         }
     }
 }

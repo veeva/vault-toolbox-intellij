@@ -50,12 +50,19 @@ public class MdlSyntaxHighlighter extends SyntaxHighlighterBase {
     private static final TextAttributesKey[] COMMENT_KEYS = {COMMENT};
     private static final TextAttributesKey[] EMPTY_KEYS = new TextAttributesKey[0];
 
+    /** Returns a new {@link MdlLexerAdapter} for highlighting. */
     @NotNull
     @Override
     public Lexer getHighlightingLexer() {
         return new MdlLexerAdapter();
     }
 
+    /**
+     * Maps an MDL token type to its color key.
+     *
+     * @param tokenType the token type produced by the MDL lexer
+     * @return the matching color keys, or an empty array for unrecognized tokens
+     */
     @Override
     public TextAttributesKey @NotNull [] getTokenHighlights(IElementType tokenType) {
         if (isCommandToken(tokenType)) {
@@ -93,6 +100,13 @@ public class MdlSyntaxHighlighter extends SyntaxHighlighterBase {
         return EMPTY_KEYS;
     }
 
+    /**
+     * Tells whether a token is colored as a command: commands, sub-commands, attribute
+     * commands, positioning keywords, operators and {@code TO}.
+     *
+     * @param tokenType the token type to check
+     * @return {@code true} for command-like tokens
+     */
     private static boolean isCommandToken(IElementType tokenType) {
         return tokenType.equals(MdlTypes.COMMAND)
                 || tokenType.equals(MdlTypes.DROP)
@@ -104,6 +118,13 @@ public class MdlSyntaxHighlighter extends SyntaxHighlighterBase {
                 || tokenType.equals(MdlTypes.TO);
     }
 
+    /**
+     * Tells whether a token is punctuation: commas, semicolons, equals signs, slashes,
+     * braces, angle brackets, parentheses and question marks.
+     *
+     * @param tokenType the token type to check
+     * @return {@code true} for punctuation tokens
+     */
     private static boolean isPunctuationToken(IElementType tokenType) {
         return tokenType.equals(MdlTypes.COMMA)
                 || tokenType.equals(MdlTypes.SEMICOLON)
@@ -118,6 +139,13 @@ public class MdlSyntaxHighlighter extends SyntaxHighlighterBase {
                 || tokenType.equals(MdlTypes.QUESTION);
     }
 
+    /**
+     * Tells whether a token is part of a value: plain values, XML values and the quotes
+     * around them.
+     *
+     * @param tokenType the token type to check
+     * @return {@code true} for value tokens
+     */
     private static boolean isValueToken(IElementType tokenType) {
         return tokenType.equals(MdlTypes.VALUE)
                 || tokenType.equals(MdlTypes.XML_VALUE)

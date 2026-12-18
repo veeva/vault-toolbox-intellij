@@ -1,0 +1,13 @@
+<VaultPackage xmlns="https://veevavault.com/">
+  <name>GOLDEN-SDK-VPK</name>
+  <source>
+    <vault>999</vault>
+    <author>golden-author</author>
+  </source>
+  <packagetype>migration__v</packagetype>
+  <summary>VPK Deployment SDK</summary>
+  <description>VPK Deployment SDK</description>
+  <javasdk>
+    <deployment_option>incremental</deployment_option>
+  </javasdk>
+</VaultPackage>

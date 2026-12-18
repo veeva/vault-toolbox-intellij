@@ -99,8 +99,8 @@ public class CsvMetadataReader<T> {
 				result.add(row);
 			}
 			return result;
-		} catch (Exception e) {
-			logger.error("Error reading CSV rows: {}", e.getMessage(), e);
+		} catch (Exception exception) {
+			logger.error("Error reading CSV rows: {}", exception.getMessage(), exception);
 			return null;
 		}
 	}

@@ -1,5 +1,6 @@
 #build
 build/
+release/
 target/
 *.class
 *.ear
@@ -23,12 +24,22 @@ ignore/
 
 #Gradle
 .gradle
-gradle/wrapper
-gradlew
-gradlew.bat
 
 # Log file
 *.log
 *.logs
 /settings/
 /.intellijPlatform/
+
+# Temporary testing folder
+tmp/
+
+# AI assistant instructions and local tooling (not published)
+AGENTS.md
+CLAUDE.md
+.agents/
+.claude/
+docs/simflow/
+
+# Vault Toolbox settings created when this repository is opened with the plugin itself
+/vault-toolbox.json

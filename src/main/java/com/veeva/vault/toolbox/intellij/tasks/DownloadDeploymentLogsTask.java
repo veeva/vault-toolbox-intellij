@@ -19,6 +19,7 @@ public class DownloadDeploymentLogsTask extends ToolboxTask {
     private final String packageId;
     private final String packageName;
     private File outputDirectory;
+    private volatile boolean succeeded;
 
     /**
      * @param project     the IntelliJ project, may be {@code null}
@@ -44,23 +45,44 @@ public class DownloadDeploymentLogsTask extends ToolboxTask {
             return;
         }
 
-        outputDirectory = new File(toolboxProject.getLogsDirectory(), "deployment/" + toolboxProject.getVaultId() + "/" + packageName + "." + packageId);
+        File logsDirectory = toolboxProject.getLogsDirectory();
+        if (logsDirectory == null) {
+            indicator.setText("The project has no logs directory.");
+            return;
+        }
+        outputDirectory = new File(logsDirectory, "deployment/" + toolboxProject.getVaultId() + "/" + packageName + "." + packageId);
 
         DeploymentLogDownloader downloader = new DeploymentLogDownloader();
-        downloader.downloadLogs(toolboxProject.getVaultClient(), packageId, outputDirectory,
+        boolean allDownloaded = downloader.downloadLogs(toolboxProject.getVaultClient(), packageId, outputDirectory,
                 result -> indicator.setText(result.getLabel()));
 
         refreshVfs(outputDirectory);
+        succeeded = allDownloaded && !indicator.isCanceled();
     }
 
     /**
-     * Selects the output directory in the project view.
+     * Tells whether the logs were downloaded: the task ran to completion while connected to a Vault,
+     * was not canceled, and the downloader got the deploy results and every log file.
+     * Safe to call from {@link #onFinished()}.
+     *
+     * @return {@code true} when every deployment log was downloaded
+     */
+    public boolean isSucceeded() {
+        return succeeded;
+    }
+
+    /**
+     * Selects the output directory in the project view. Does nothing when the task returned early,
+     * for example because no Vault was connected, and so never set the output directory.
      */
     @Override
     public void onSuccess() {
         super.onSuccess();
-        VirtualFile vDir = VfsUtil.findFileByIoFile(outputDirectory, true);
-        selectInProjectView(vDir);
+        if (outputDirectory == null) {
+            return;
+        }
+        VirtualFile virtualOutputDirectory = VfsUtil.findFileByIoFile(outputDirectory, true);
+        selectInProjectView(virtualOutputDirectory);
     }
 
     /**
@@ -71,14 +93,14 @@ public class DownloadDeploymentLogsTask extends ToolboxTask {
      * @param outputDirectory the directory to refresh
      */
     private static void refreshVfs(File outputDirectory) {
-        VirtualFile vf = VfsUtil.findFileByIoFile(outputDirectory, true);
-        if (vf != null) {
-            vf.refresh(false, true);
+        VirtualFile virtualOutputDirectory = VfsUtil.findFileByIoFile(outputDirectory, true);
+        if (virtualOutputDirectory != null) {
+            virtualOutputDirectory.refresh(false, true);
             return;
         }
-        VirtualFile parentVf = VfsUtil.findFileByIoFile(outputDirectory.getParentFile(), true);
-        if (parentVf != null) {
-            parentVf.refresh(false, true);
+        VirtualFile virtualParentDirectory = VfsUtil.findFileByIoFile(outputDirectory.getParentFile(), true);
+        if (virtualParentDirectory != null) {
+            virtualParentDirectory.refresh(false, true);
         }
     }
 }

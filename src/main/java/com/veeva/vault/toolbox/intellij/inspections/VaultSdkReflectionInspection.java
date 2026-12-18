@@ -27,10 +27,19 @@ public class VaultSdkReflectionInspection extends AbstractBaseJavaLocalInspectio
             "getAnnotationsByType", "getDeclaredAnnotationsByType"
     );
 
+    /**
+     * Builds a visitor that reports reflection imports and reflective calls on {@code java.lang.Class}, but only in projects with the Vault Java SDK on the
+     * classpath.
+     *
+     * @param holder     the collector that receives the reported problems
+     * @param isOnTheFly whether the inspection runs in the editor rather than in batch mode
+     * @return the Java element visitor
+     */
     @Override
     public @NotNull PsiElementVisitor buildVisitor(@NotNull ProblemsHolder holder, boolean isOnTheFly) {
         return new JavaElementVisitor() {
 
+            /** Reports imports from {@code java.lang.reflect}. */
             @Override
             public void visitImportStatement(@NotNull PsiImportStatement statement) {
                 if (!VaultSdkUtils.isVaultSdkProject(statement)) return;
@@ -41,6 +50,7 @@ public class VaultSdkReflectionInspection extends AbstractBaseJavaLocalInspectio
                 }
             }
 
+            /** Reports calls to reflection methods declared on {@code java.lang.Class}. */
             @Override
             public void visitMethodCallExpression(@NotNull PsiMethodCallExpression expression) {
                 if (!VaultSdkUtils.isVaultSdkProject(expression)) return;

@@ -67,6 +67,22 @@ Streamline your deployment workflow by deploying or dropping MDL and Vault SDKs 
 includes built-in safety checks to prevent accidental modifications to Production Vaults, ensuring you always know where
 your code is going.
 
+### Designing Packages (VPK)
+
+Build Vault Packages from the files in your project with the Design Package dialog. Each package has a **Package
+Format**:
+
+* **Unordered** (default, Vault 26R3+): components are packaged as `components/<Type>/<name>/`, data as
+  `data/DSET-<n>-<object>/`, and Vault settings as `settings/<type>.json`. Vault determines the deployment order at
+  import. MDL files with several commands are split into one component per command. Before anything is written, the
+  build checks for missing files, duplicate components, the 1,000-component limit, data files without an object, and
+  invalid settings files. Use **Preview Package Layout** to see the exact package contents first.
+* **Ordered** (Vaults before 26R3): numbered deployment steps, which you can reorder.
+
+The default format for new packages is set in **Toolbox Settings > Deployment Packages**. Packages
+saved by earlier versions of the plugin keep the Ordered format. When you deploy an unordered package to a Vault older
+than 26R3, the toolbox warns you before deploying.
+
 ### Developer Logs
 
 Streamline your debugging process. The Toolbox allows you to download and deeply analyze Vault Developer Logs directly
@@ -122,6 +138,21 @@ Access to specific configuration data or logs is subject to the relevant permiss
 the authenticated user.
 
 Destructive actions such as deploying or dropping MDL and SDKs are blocked on Production Vaults to prevent accidental modifications.
+
+## Building from Source
+
+The plugin builds with Gradle and JDK 21. The Gradle wrapper is included, and Gradle downloads JDK 21 if it is not
+installed.
+
+| Task | Command |
+|------|---------|
+| Build the plugin zip into `build/distributions` | `./gradlew buildPlugin` |
+| Start an IntelliJ IDEA sandbox with the plugin installed | `./gradlew runIde` |
+| Run the unit tests | `./gradlew test` |
+| Check compatibility with supported IntelliJ versions | `./gradlew verifyPlugin` |
+
+To install a local build, open <kbd>Settings/Preferences</kbd> > <kbd>Plugins</kbd> > <kbd>⚙️</kbd> >
+<kbd>Install Plugin from Disk</kbd> and choose the zip from `build/distributions`.
 
 ## Support
 

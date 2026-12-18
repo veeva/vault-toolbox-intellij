@@ -20,6 +20,9 @@ public final class Date {
     private static final String DATETIME_FORMAT = "yyyy-MM-dd HH:mm:ss,SSS";
     private static final String FILE_FORMAT = "yyyy-MM-dd-HHmmss";
 
+    /**
+     * Prevents instantiation of this static utility class.
+     */
     private Date() {
     }
 
@@ -32,7 +35,7 @@ public final class Date {
     public static String getDateAsString(LocalDate value) {
         try {
             return value.format(DateTimeFormatter.ofPattern(DATE_FORMAT));
-        } catch (Exception e) {
+        } catch (Exception exception) {
             return null;
         }
     }
@@ -46,7 +49,7 @@ public final class Date {
     public static String getDateTimeAsString(ZonedDateTime value) {
         try {
             return value.format(DateTimeFormatter.ofPattern(DATETIME_FORMAT));
-        } catch (Exception e) {
+        } catch (Exception exception) {
             return null;
         }
     }
@@ -61,7 +64,7 @@ public final class Date {
     public static String getDateTimeAsFileName(ZonedDateTime value) {
         try {
             return value.format(DateTimeFormatter.ofPattern(FILE_FORMAT));
-        } catch (Exception e) {
+        } catch (Exception exception) {
             return null;
         }
     }
@@ -100,7 +103,7 @@ public final class Date {
             return DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
                     .withZone(ZoneId.systemDefault())
                     .format(Instant.parse(dateStr));
-        } catch (DateTimeParseException e) {
+        } catch (DateTimeParseException exception) {
             return dateStr;
         }
     }
@@ -118,7 +121,7 @@ public final class Date {
         try {
             dateFormat.parse(value);
             return true;
-        } catch (ParseException e) {
+        } catch (ParseException exception) {
             return false;
         }
     }

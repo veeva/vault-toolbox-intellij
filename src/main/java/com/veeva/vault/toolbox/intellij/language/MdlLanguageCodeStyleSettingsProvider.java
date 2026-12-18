@@ -12,12 +12,20 @@ import org.jetbrains.annotations.NotNull;
  */
 final class MdlLanguageCodeStyleSettingsProvider extends LanguageCodeStyleSettingsProvider {
 
+  /** Returns {@link MdlLanguage#INSTANCE}, the language these settings apply to. */
   @NotNull
   @Override
   public Language getLanguage() {
     return MdlLanguage.INSTANCE;
   }
 
+  /**
+   * Shows only the options MDL uses: the assignment-operator spacing option, relabeled
+   * {@code Separator}, on the spacing tab, and the keep-blank-lines option on the blank lines tab.
+   *
+   * @param consumer     the settings UI to customize
+   * @param settingsType the settings tab being built
+   */
   @Override
   public void customizeSettings(@NotNull CodeStyleSettingsCustomizable consumer, @NotNull SettingsType settingsType) {
     if (settingsType == SettingsType.SPACING_SETTINGS) {
@@ -28,6 +36,12 @@ final class MdlLanguageCodeStyleSettingsProvider extends LanguageCodeStyleSettin
     }
   }
 
+  /**
+   * Returns a sample {@code RECREATE Object} script used to preview the settings on every tab.
+   *
+   * @param settingsType the settings tab being previewed (not used)
+   * @return the MDL preview text
+   */
   @Override
   public String getCodeSample(@NotNull SettingsType settingsType) {
     return """

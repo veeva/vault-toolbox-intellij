@@ -15,6 +15,7 @@ import java.util.List;
 public class AttributeCommandCompletionProvider extends CompletionProvider<CompletionParameters> {
     private static final List<String> ATTRIBUTE_COMMANDS = List.of("ADD", "DROP");
 
+    /** Adds each attribute command as a case-insensitive suggestion. */
     @Override
     protected void addCompletions(
             @NotNull CompletionParameters completionParameters,

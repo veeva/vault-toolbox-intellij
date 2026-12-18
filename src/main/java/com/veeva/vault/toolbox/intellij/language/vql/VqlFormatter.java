@@ -7,57 +7,81 @@ import java.util.Set;
 /**
  * Reformats a VQL statement for readability: each top-level clause on its own line,
  * one {@code SELECT} field per indented line, and top-level {@code AND}/{@code OR}
- * conditions in {@code WHERE} broken onto their own lines. Clause keywords are
- * upper-cased; field and value text keep their original case.
+ * conditions in {@code WHERE} broken onto their own lines. Keywords are upper-cased,
+ * including those inside subqueries; field and value text keep their original case.
  *
  * <p>The formatter is whitespace-, string-, and parenthesis-aware, so commas, keywords,
  * and connectors inside string literals or sub-queries are left untouched (sub-queries
- * stay inline on a single line).</p>
+ * stay inline on a single line). String literals may contain backslash-escaped quotes,
+ * such as {@code 'Tom\'s and Jerry'}, and are never changed.</p>
  */
 public final class VqlFormatter {
 
+    /**
+     * Prevents instantiation of this static utility.
+     */
     private VqlFormatter() {
     }
 
+    /** The indentation for fields and continued conditions. */
     private static final String INDENT = "    ";
 
     /** Single-word clauses that begin a new top-level line. {@code ORDER}/{@code GROUP} are handled as {@code ... BY}. */
     private static final Set<String> CLAUSE_KEYWORDS = Set.of(
-            "select", "from", "where", "having", "limit", "offset", "skip", "pagesize", "maxrows", "find");
-
-    /** Operator/value keywords upper-cased wherever they appear as whole words (outside strings). */
-    private static final Set<String> OPERATOR_KEYWORDS = Set.of(
-            "and", "or", "not", "in", "is", "like", "between", "contains", "as",
-            "null", "true", "false", "asc", "desc", "nulls", "first", "last", "by");
+            "select", "show", "from", "where", "having", "limit", "offset", "skip", "pagesize", "pageoffset",
+            "maxrows", "find");
 
     /**
+     * Keywords upper-cased wherever they appear as whole words outside strings: operators
+     * and values, plus the clause keywords, which inside a subquery are not line breaks.
+     */
+    private static final Set<String> UPPER_CASE_KEYWORDS = Set.of(
+            "and", "or", "not", "in", "is", "like", "between", "contains", "as",
+            "null", "true", "false", "asc", "desc", "nulls", "first", "last", "by",
+            "select", "show", "from", "where", "having", "limit", "offset", "skip", "pagesize", "pageoffset",
+            "maxrows", "find", "order", "group",
+            "targets", "fields", "relationships", "allversions", "latestversion", "favorites", "recent",
+            "scope", "rank",
+            "caseinsensitive", "longtext", "richtext", "statetype", "todisplayformat", "tolabel", "toname",
+            "trim", "filename", "filesize", "mimetype", "md5checksum",
+            "deletedstate", "obsoletestate", "steadystate", "supersededstate");
+
+    /**
+     * Formats a VQL statement.
+     *
+     * @param vql the statement to format, possibly {@code null}
      * @return the formatted query, or the input (whitespace-normalised) unchanged when it
-     * does not look like a recognisable statement.
+     * does not look like a recognisable statement. Text before the first clause keyword
+     * is kept on the first line rather than dropped.
      */
     public static String format(String vql) {
         if (vql == null) {
             return "";
         }
-        String s = normalizeWhitespace(vql).trim();
-        if (s.isEmpty()) {
-            return s;
+        String statement = normalizeWhitespace(vql).trim();
+        if (statement.isEmpty()) {
+            return statement;
         }
 
-        List<int[]> bounds = clauseBoundaries(s);
+        List<int[]> bounds = clauseBoundaries(statement);
         if (bounds.isEmpty()) {
-            return s;
+            return statement;
         }
 
         StringBuilder out = new StringBuilder();
-        for (int b = 0; b < bounds.size(); b++) {
-            int start = bounds.get(b)[0];
-            int keywordLength = bounds.get(b)[1];
-            int end = (b + 1 < bounds.size()) ? bounds.get(b + 1)[0] : s.length();
+        String leading = statement.substring(0, bounds.get(0)[0]).trim();
+        if (!leading.isEmpty()) {
+            out.append(upperKeywords(leading)).append(' ');
+        }
+        for (int clauseIndex = 0; clauseIndex < bounds.size(); clauseIndex++) {
+            int start = bounds.get(clauseIndex)[0];
+            int keywordLength = bounds.get(clauseIndex)[1];
+            int end = (clauseIndex + 1 < bounds.size()) ? bounds.get(clauseIndex + 1)[0] : statement.length();
 
-            String keyword = s.substring(start, start + keywordLength).toUpperCase();
-            String body = s.substring(start + keywordLength, end).trim();
+            String keyword = statement.substring(start, start + keywordLength).toUpperCase();
+            String body = statement.substring(start + keywordLength, end).trim();
 
-            if (b > 0) {
+            if (clauseIndex > 0) {
                 out.append('\n');
             }
             if (keyword.equals("SELECT")) {
@@ -76,9 +100,14 @@ public final class VqlFormatter {
         return out.toString();
     }
 
-    /** Emits each top-level, comma-separated field on its own indented line. */
+    /**
+     * Emits each top-level, comma-separated field on its own indented line.
+     *
+     * @param out  the formatted output
+     * @param body the text between {@code SELECT} and the next clause
+     */
     private static void appendFieldList(StringBuilder out, String body) {
-        List<String> fields = splitTopLevel(body, ',');
+        List<String> fields = VqlText.splitTopLevel(body, ',');
         for (int i = 0; i < fields.size(); i++) {
             String field = fields.get(i).trim();
             if (field.isEmpty()) {
@@ -91,7 +120,12 @@ public final class VqlFormatter {
         }
     }
 
-    /** Emits the first condition after {@code WHERE}, then each top-level AND/OR on its own indented line. */
+    /**
+     * Emits the first condition after {@code WHERE}, then each top-level AND/OR on its own indented line.
+     *
+     * @param out  the formatted output
+     * @param body the text between {@code WHERE} and the next clause
+     */
     private static void appendConditions(StringBuilder out, String body) {
         if (body.isEmpty()) {
             return;
@@ -108,206 +142,197 @@ public final class VqlFormatter {
         }
     }
 
-    /** Locates the start offset and length of each top-level clause keyword, in order. */
-    private static List<int[]> clauseBoundaries(String s) {
-        String lower = s.toLowerCase();
+    /**
+     * Locates the start offset and length of each top-level clause keyword, in order.
+     *
+     * @param statement the whitespace-normalised statement
+     * @return one {start, length} pair per clause keyword
+     */
+    private static List<int[]> clauseBoundaries(String statement) {
+        String lower = statement.toLowerCase();
         List<int[]> result = new ArrayList<>();
         int depth = 0;
-        boolean inString = false;
-        int i = 0;
-        int n = s.length();
-        while (i < n) {
-            char c = s.charAt(i);
-            if (inString) {
-                if (c == '\'') {
-                    inString = false;
-                }
-                i++;
-            } else if (c == '\'') {
-                inString = true;
-                i++;
-            } else if (c == '(') {
+        int position = 0;
+        int length = statement.length();
+        while (position < length) {
+            char character = statement.charAt(position);
+            if (character == '\'') {
+                position = VqlText.endOfStringLiteral(statement, position);
+            } else if (character == '(') {
                 depth++;
-                i++;
-            } else if (c == ')') {
+                position++;
+            } else if (character == ')') {
                 depth--;
-                i++;
-            } else if (depth == 0 && isWordStart(c) && boundaryBefore(s, i)) {
-                int j = i;
-                while (j < n && isWordChar(s.charAt(j))) {
-                    j++;
+                position++;
+            } else if (depth == 0 && isWordStart(character) && boundaryBefore(statement, position)) {
+                int wordEnd = position;
+                while (wordEnd < length && isWordChar(statement.charAt(wordEnd))) {
+                    wordEnd++;
                 }
-                String word = lower.substring(i, j);
+                String word = lower.substring(position, wordEnd);
                 if (word.equals("order") || word.equals("group")) {
-                    int k = j;
-                    while (k < n && s.charAt(k) == ' ') {
-                        k++;
+                    int nextWordStart = wordEnd;
+                    while (nextWordStart < length && statement.charAt(nextWordStart) == ' ') {
+                        nextWordStart++;
                     }
-                    int m = k;
-                    while (m < n && isWordChar(s.charAt(m))) {
-                        m++;
+                    int nextWordEnd = nextWordStart;
+                    while (nextWordEnd < length && isWordChar(statement.charAt(nextWordEnd))) {
+                        nextWordEnd++;
                     }
-                    if (lower.substring(k, m).equals("by")) {
-                        result.add(new int[]{i, m - i});
-                        i = m;
+                    if (lower.substring(nextWordStart, nextWordEnd).equals("by")) {
+                        result.add(new int[]{position, nextWordEnd - position});
+                        position = nextWordEnd;
                         continue;
                     }
                 } else if (CLAUSE_KEYWORDS.contains(word)) {
-                    result.add(new int[]{i, j - i});
+                    result.add(new int[]{position, wordEnd - position});
                 }
-                i = j;
+                position = wordEnd;
             } else {
-                i++;
+                position++;
             }
         }
         return result;
     }
 
-    /** Splits on top-level {@code AND}/{@code OR}; each entry is {connector, conditionText} (first connector is empty). */
+    /**
+     * Splits on top-level {@code AND}/{@code OR}; each entry is {connector, conditionText} (first connector is empty).
+     *
+     * @param body the text after {@code WHERE}
+     * @return the conditions with the connector before each
+     */
     private static List<String[]> splitConditions(String body) {
         String lower = body.toLowerCase();
         List<String[]> parts = new ArrayList<>();
         int depth = 0;
-        boolean inString = false;
         int last = 0;
         String connector = "";
-        int i = 0;
-        int n = body.length();
-        while (i < n) {
-            char c = body.charAt(i);
-            if (inString) {
-                if (c == '\'') {
-                    inString = false;
-                }
-                i++;
-            } else if (c == '\'') {
-                inString = true;
-                i++;
-            } else if (c == '(') {
+        int position = 0;
+        int length = body.length();
+        while (position < length) {
+            char character = body.charAt(position);
+            if (character == '\'') {
+                position = VqlText.endOfStringLiteral(body, position);
+            } else if (character == '(') {
                 depth++;
-                i++;
-            } else if (c == ')') {
+                position++;
+            } else if (character == ')') {
                 depth--;
-                i++;
-            } else if (depth == 0 && isWordStart(c) && boundaryBefore(body, i)) {
-                int j = i;
-                while (j < n && isWordChar(body.charAt(j))) {
-                    j++;
+                position++;
+            } else if (depth == 0 && isWordStart(character) && boundaryBefore(body, position)) {
+                int wordEnd = position;
+                while (wordEnd < length && isWordChar(body.charAt(wordEnd))) {
+                    wordEnd++;
                 }
-                String word = lower.substring(i, j);
+                String word = lower.substring(position, wordEnd);
                 if (word.equals("and") || word.equals("or")) {
-                    parts.add(new String[]{connector, body.substring(last, i)});
+                    parts.add(new String[]{connector, body.substring(last, position)});
                     connector = word.toUpperCase();
-                    last = j;
+                    last = wordEnd;
                 }
-                i = j;
+                position = wordEnd;
             } else {
-                i++;
+                position++;
             }
         }
         parts.add(new String[]{connector, body.substring(last)});
         return parts;
     }
 
-    /** Splits on a top-level delimiter, ignoring delimiters inside parentheses or strings. */
-    private static List<String> splitTopLevel(String input, char delimiter) {
-        List<String> parts = new ArrayList<>();
-        int depth = 0;
-        boolean inString = false;
-        int last = 0;
-        for (int i = 0; i < input.length(); i++) {
-            char c = input.charAt(i);
-            if (inString) {
-                if (c == '\'') {
-                    inString = false;
-                }
-            } else if (c == '\'') {
-                inString = true;
-            } else if (c == '(') {
-                depth++;
-            } else if (c == ')') {
-                depth--;
-            } else if (c == delimiter && depth == 0) {
-                parts.add(input.substring(last, i));
-                last = i + 1;
-            }
-        }
-        parts.add(input.substring(last));
-        return parts;
-    }
-
-    /** Upper-cases {@link #OPERATOR_KEYWORDS} appearing as whole words, leaving strings and identifiers alone. */
+    /**
+     * Upper-cases {@link #UPPER_CASE_KEYWORDS} appearing as whole words, leaving string
+     * literals and identifiers alone.
+     *
+     * @param text the clause text to change
+     * @return the text with its keywords upper-cased
+     */
     private static String upperKeywords(String text) {
-        StringBuilder sb = new StringBuilder(text.length());
-        boolean inString = false;
-        int i = 0;
-        int n = text.length();
-        while (i < n) {
-            char c = text.charAt(i);
-            if (inString) {
-                sb.append(c);
-                if (c == '\'') {
-                    inString = false;
+        StringBuilder builder = new StringBuilder(text.length());
+        int position = 0;
+        int length = text.length();
+        while (position < length) {
+            char character = text.charAt(position);
+            if (character == '\'') {
+                int end = VqlText.endOfStringLiteral(text, position);
+                builder.append(text, position, end);
+                position = end;
+            } else if (isWordStart(character) && boundaryBefore(text, position)) {
+                int wordEnd = position;
+                while (wordEnd < length && isWordChar(text.charAt(wordEnd))) {
+                    wordEnd++;
                 }
-                i++;
-            } else if (c == '\'') {
-                inString = true;
-                sb.append(c);
-                i++;
-            } else if (isWordStart(c) && boundaryBefore(text, i)) {
-                int j = i;
-                while (j < n && isWordChar(text.charAt(j))) {
-                    j++;
-                }
-                String word = text.substring(i, j);
-                sb.append(OPERATOR_KEYWORDS.contains(word.toLowerCase()) ? word.toUpperCase() : word);
-                i = j;
+                String word = text.substring(position, wordEnd);
+                builder.append(UPPER_CASE_KEYWORDS.contains(word.toLowerCase()) ? word.toUpperCase() : word);
+                position = wordEnd;
             } else {
-                sb.append(c);
-                i++;
+                builder.append(character);
+                position++;
             }
         }
-        return sb.toString();
+        return builder.toString();
     }
 
-    /** Collapses runs of whitespace to a single space, preserving content inside string literals. */
-    private static String normalizeWhitespace(String s) {
-        StringBuilder sb = new StringBuilder(s.length());
-        boolean inString = false;
-        boolean prevSpace = false;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (inString) {
-                sb.append(c);
-                if (c == '\'') {
-                    inString = false;
-                }
-            } else if (c == '\'') {
-                inString = true;
-                sb.append(c);
-                prevSpace = false;
-            } else if (Character.isWhitespace(c)) {
-                if (!prevSpace) {
-                    sb.append(' ');
-                    prevSpace = true;
+    /**
+     * Collapses runs of whitespace to a single space, preserving content inside string literals.
+     *
+     * @param text the text to normalise
+     * @return the text with single spaces between tokens
+     */
+    private static String normalizeWhitespace(String text) {
+        StringBuilder builder = new StringBuilder(text.length());
+        boolean previousWasSpace = false;
+        int position = 0;
+        while (position < text.length()) {
+            char character = text.charAt(position);
+            if (character == '\'') {
+                int end = VqlText.endOfStringLiteral(text, position);
+                builder.append(text, position, end);
+                position = end;
+                previousWasSpace = false;
+                continue;
+            }
+            if (Character.isWhitespace(character)) {
+                if (!previousWasSpace) {
+                    builder.append(' ');
+                    previousWasSpace = true;
                 }
             } else {
-                sb.append(c);
-                prevSpace = false;
+                builder.append(character);
+                previousWasSpace = false;
             }
+            position++;
         }
-        return sb.toString();
+        return builder.toString();
     }
 
-    private static boolean boundaryBefore(String s, int i) {
-        return i == 0 || !isWordChar(s.charAt(i - 1));
+    /**
+     * Tells whether the character before an index ends a word, so a word can start there.
+     *
+     * @param text  the text to check
+     * @param index the index of a candidate word start
+     * @return {@code true} at the start of the text or after a non-word character
+     */
+    private static boolean boundaryBefore(String text, int index) {
+        return index == 0 || !isWordChar(text.charAt(index - 1));
     }
 
-    private static boolean isWordStart(char c) {
-        return Character.isLetter(c) || c == '_';
+    /**
+     * Tells whether a character can start a VQL word.
+     *
+     * @param character the character to check
+     * @return {@code true} for letters and underscores
+     */
+    private static boolean isWordStart(char character) {
+        return Character.isLetter(character) || character == '_';
     }
 
-    private static boolean isWordChar(char c) {
-        return Character.isLetterOrDigit(c) || c == '_';
+    /**
+     * Tells whether a character can be part of a VQL word.
+     *
+     * @param character the character to check
+     * @return {@code true} for letters, digits, and underscores
+     */
+    private static boolean isWordChar(char character) {
+        return VqlText.isWordChar(character);
     }
 }

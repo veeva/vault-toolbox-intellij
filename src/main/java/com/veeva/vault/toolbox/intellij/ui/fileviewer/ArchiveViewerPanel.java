@@ -29,6 +29,8 @@ import java.util.zip.ZipFile;
 
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.Disposable;
+import com.intellij.openapi.util.Disposer;
+import com.intellij.openapi.util.io.FileUtil;
 
 /**
  * A panel that allows browsing and viewing the contents of a compressed archive (ZIP/VPK).
@@ -48,6 +50,7 @@ public class ArchiveViewerPanel extends JBPanel<ArchiveViewerPanel> {
      */
     public ArchiveViewerPanel(Project project, File archiveFile, Disposable parentDisposable) {
         setLayout(new BorderLayout());
+        Disposer.register(parentDisposable, this::deleteExtractedFiles);
 
         try (ZipFile zipFile = new ZipFile(archiveFile)) {
             List<String> fileNames = new ArrayList<>();
@@ -61,12 +64,12 @@ public class ArchiveViewerPanel extends JBPanel<ArchiveViewerPanel> {
 
                     File tempFile = File.createTempFile("vt_archive_", "_" + new File(entryName).getName());
                     tempFile.deleteOnExit();
-                    try (InputStream in = zipFile.getInputStream(entry);
-                         FileOutputStream out = new FileOutputStream(tempFile)) {
+                    try (InputStream entryInput = zipFile.getInputStream(entry);
+                         FileOutputStream tempFileOutput = new FileOutputStream(tempFile)) {
                         byte[] buffer = new byte[1024];
-                        int len;
-                        while ((len = in.read(buffer)) > 0) {
-                            out.write(buffer, 0, len);
+                        int bytesRead;
+                        while ((bytesRead = entryInput.read(buffer)) > 0) {
+                            tempFileOutput.write(buffer, 0, bytesRead);
                         }
                     }
 
@@ -79,6 +82,16 @@ public class ArchiveViewerPanel extends JBPanel<ArchiveViewerPanel> {
             JBList<String> fileList = new JBList<>(fileNames);
             fileList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
             fileList.setCellRenderer(new DefaultListCellRenderer() {
+                /**
+                 * Renders the entry name as the default label with extra padding.
+                 *
+                 * @param list         The file list being rendered.
+                 * @param value        The archive entry name.
+                 * @param index        The row index.
+                 * @param isSelected   Whether the row is selected.
+                 * @param cellHasFocus Whether the row has keyboard focus.
+                 * @return The padded label for the row.
+                 */
                 @Override
                 public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean isSelected, boolean cellHasFocus) {
                     JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
@@ -96,8 +109,13 @@ public class ArchiveViewerPanel extends JBPanel<ArchiveViewerPanel> {
 
             DefaultActionGroup actionGroup = new DefaultActionGroup();
             actionGroup.add(new AnAction("Collapse File List", "Show/Hide the file list", AllIcons.General.ArrowLeft) {
+                /**
+                 * Hides the file list if it is shown, or shows it again if hidden.
+                 *
+                 * @param actionEvent The action event.
+                 */
                 @Override
-                public void actionPerformed(@NotNull AnActionEvent e) {
+                public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                     if (splitter.getFirstComponent() != null) {
                         splitter.setFirstComponent(null);
                     } else {
@@ -105,11 +123,16 @@ public class ArchiveViewerPanel extends JBPanel<ArchiveViewerPanel> {
                     }
                 }
 
+                /**
+                 * Switches the icon and text between collapse and expand to match whether the file list is shown.
+                 *
+                 * @param actionEvent The action event whose presentation is updated.
+                 */
                 @Override
-                public void update(@NotNull AnActionEvent e) {
+                public void update(@NotNull AnActionEvent actionEvent) {
                     boolean isVisible = splitter.getFirstComponent() != null;
-                    e.getPresentation().setIcon(isVisible ? AllIcons.General.ArrowLeft : AllIcons.General.ArrowRight);
-                    e.getPresentation().setText(isVisible ? "Collapse File List" : "Expand File List");
+                    actionEvent.getPresentation().setIcon(isVisible ? AllIcons.General.ArrowLeft : AllIcons.General.ArrowRight);
+                    actionEvent.getPresentation().setText(isVisible ? "Collapse File List" : "Expand File List");
                 }
             });
 
@@ -128,12 +151,12 @@ public class ArchiveViewerPanel extends JBPanel<ArchiveViewerPanel> {
             splitter.setSecondComponent(rightPanel);
             add(splitter, BorderLayout.CENTER);
 
-            fileList.addListSelectionListener(e -> {
-                if (!e.getValueIsAdjusting()) {
+            fileList.addListSelectionListener(selectionEvent -> {
+                if (!selectionEvent.getValueIsAdjusting()) {
                     String selectedFile = fileList.getSelectedValue();
                     if (selectedFile != null && extractedFilesCache.containsKey(selectedFile)) {
 
-                        JComponent viewer = viewerCache.computeIfAbsent(selectedFile, k -> {
+                        JComponent viewer = viewerCache.computeIfAbsent(selectedFile, cacheKey -> {
                             return FileViewerDialog.createViewerComponent(project, extractedFilesCache.get(selectedFile), parentDisposable, false);
                         });
 
@@ -149,8 +172,19 @@ public class ArchiveViewerPanel extends JBPanel<ArchiveViewerPanel> {
                 fileList.setSelectedIndex(0);
             }
 
-        } catch (Exception e) {
-            add(new JBLabel("Error reading archive: " + e.getMessage()), BorderLayout.NORTH);
+        } catch (Exception readFailure) {
+            add(new JBLabel("Error reading archive: " + readFailure.getMessage()), BorderLayout.NORTH);
         }
+    }
+
+    /**
+     * Deletes the temporary files extracted from the archive. Registered with the parent
+     * disposable so the files are removed as soon as the viewer closes, not only when the IDE exits.
+     */
+    private void deleteExtractedFiles() {
+        for (File extractedFile : extractedFilesCache.values()) {
+            FileUtil.delete(extractedFile);
+        }
+        extractedFilesCache.clear();
     }
 }

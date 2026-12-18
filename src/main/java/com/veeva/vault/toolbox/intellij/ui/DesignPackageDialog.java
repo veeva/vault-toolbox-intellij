@@ -4,6 +4,7 @@ import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.fileChooser.FileChooserDescriptor;
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory;
 import com.intellij.openapi.ui.DialogWrapper;
+import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.ui.TextFieldWithBrowseButton;
 import com.intellij.openapi.ui.ValidationInfo;
 import com.intellij.openapi.vfs.LocalFileSystem;
@@ -18,7 +19,7 @@ import com.veeva.vault.toolbox.core.models.VpkBuildManifest;
 import com.veeva.vault.toolbox.intellij.project.ToolboxProject;
 import com.veeva.vault.toolbox.intellij.services.Sdk;
 import com.veeva.vault.toolbox.intellij.settings.AppSettings;
-import org.jdesktop.swingx.JXComboBox;
+import com.intellij.openapi.ui.ComboBox;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
@@ -48,6 +49,9 @@ public class DesignPackageDialog extends DialogWrapper {
     /** The build manifest model. */
     private VpkBuildManifest buildManifest = null;
 
+    /** {@code true} when the manifest file exists but could not be parsed; saving is then turned off. */
+    private boolean manifestUnreadable;
+
     /** The main panel of the dialog. */
     private final JBPanel<?> mainPanel = new JBPanel<>(new BorderLayout());
     
@@ -76,13 +80,19 @@ public class DesignPackageDialog extends DialogWrapper {
     private final JBTextField descriptionField = new JBTextField();
 
     /** Checkbox indicating if the Java SDK should be included. */
-    private final JCheckBox includeSdk = new JCheckBox();
+    private final JCheckBox includeSdkCheckBox = new JCheckBox();
     
     /** Field for selecting the Java SDK path. */
-    private final TextFieldWithBrowseButton sdkPath = new TextFieldWithBrowseButton();
+    private final TextFieldWithBrowseButton sdkPathField = new TextFieldWithBrowseButton();
     
     /** Dropdown for selecting deployment options. */
-    private final JXComboBox deploymentOptions = new JXComboBox();
+    private final ComboBox<VaultPackage.JavaSdk.DeploymentOption> deploymentOptionCombo = new ComboBox<>();
+
+    /** Dropdown for selecting the package layout format (Unordered/Ordered). */
+    private final ComboBox<VpkBuildManifest.Format> packageFormatCombo = new ComboBox<>();
+
+    /** The panel managing the package's components, data, and settings tree. */
+    private ComponentTreePanel componentTreePanel;
     
     /** The tabbed pane containing configuration options. */
     private final JBTabbedPane optionsTabbedPane = new JBTabbedPane();
@@ -110,33 +120,70 @@ public class DesignPackageDialog extends DialogWrapper {
         this.setUndecorated(true);
         this.setResizable(false);
         init();
+        if (manifestUnreadable) {
+            setOKActionEnabled(false);
+            setErrorText("Could not read " + manifestFile.getName() + ". Fix the JSON in the editor and open "
+                    + "the package again. Saving is turned off so the file is not overwritten.");
+        }
     }
 
     /**
+     * Gets the Java SDK deployment option chosen in the Java SDK tab.
+     *
      * @return The selected Java SDK deployment option.
      */
     public VaultPackage.JavaSdk.DeploymentOption getJavaSdkDeploymentOption() {
-        return (VaultPackage.JavaSdk.DeploymentOption) deploymentOptions.getSelectedItem();
+        return (VaultPackage.JavaSdk.DeploymentOption) deploymentOptionCombo.getSelectedItem();
     }
 
     /**
-     * Validates the dialog inputs.
+     * Requires a package name, since a blank name builds a VPK with no name. For a new package,
+     * also refuses a name whose manifest file already exists, so saving never overwrites
+     * another package.
      *
      * @return ValidationInfo if validation fails, null otherwise.
      */
     @Override
     protected @Nullable ValidationInfo doValidate() {
+        String packageName = nameField.getText() != null ? nameField.getText().trim().toUpperCase() : "";
+        if (packageName.isEmpty()) {
+            return new ValidationInfo("Enter a package name", nameField);
+        }
+        if (manifestFile == null && newPackageManifestFile(packageName).exists()) {
+            return new ValidationInfo("A package named " + packageName + " already exists", nameField);
+        }
         return super.doValidate();
     }
 
     /**
-     * Handles the OK action, persisting changes.
+     * Gets the manifest file a new package with the given name is saved to:
+     * {@code <vpk directory>/<name>/packages/<name>.json}.
+     *
+     * @param packageName the upper-case package name
+     * @return the manifest file for the new package, which may not exist yet
+     */
+    private File newPackageManifestFile(String packageName) {
+        File projectDirectory = new File(toolboxProject.getVpkDirectory(), packageName);
+        File packagesDirectory = new File(projectDirectory, "packages");
+        return new File(packagesDirectory, packageName + ".json");
+    }
+
+    /**
+     * Handles the OK action: saves the package and closes the dialog, or keeps it open with an error
+     * if the file could not be written. Does nothing for a manifest that could not be read.
      */
     @Override
     protected void doOKAction() {
-        if (toolboxProject != null) {
-            save();
+        if (toolboxProject == null || manifestUnreadable) {
+            return;
+        }
+        if (save()) {
             super.doOKAction();
+        } else {
+            Messages.showErrorDialog(getContentPanel(), "Could not save the package to "
+                    + (manifestFile != null ? manifestFile.getPath() : "disk")
+                    + ". Check that the folder is writable, then try again. Your changes are still in this dialog.",
+                    "Package Not Saved");
         }
     }
 
@@ -152,6 +199,10 @@ public class DesignPackageDialog extends DialogWrapper {
 
         if (manifestFile != null && manifestFile.exists()) {
             buildManifest = VpkBuildManifest.load(this.manifestFile);
+            if (buildManifest == null) {
+                manifestUnreadable = true;
+                buildManifest = new VpkBuildManifest();
+            }
         } else {
             buildManifest = new VpkBuildManifest();
             buildManifest.setName(toolboxProject.getProject().getName());
@@ -168,9 +219,9 @@ public class DesignPackageDialog extends DialogWrapper {
             if (toolboxProject.getVaultUser() != null && toolboxProject.getVaultUser().getUserName() != null) {
                 currentAuthor = toolboxProject.getVaultUser().getUserName();
             } else {
-                String appUser = AppSettings.getInstance().getState().username;
-                if (appUser != null && !appUser.trim().isEmpty()) {
-                    currentAuthor = appUser;
+                String defaultUsername = AppSettings.getInstance().getState().username;
+                if (defaultUsername != null && !defaultUsername.trim().isEmpty()) {
+                    currentAuthor = defaultUsername;
                 }
             }
         }
@@ -179,35 +230,55 @@ public class DesignPackageDialog extends DialogWrapper {
         summaryField.setText(buildManifest.getSummary());
         descriptionField.setText(buildManifest.getDescription());
 
+        VpkBuildManifest.Format initialFormat = (manifestFile != null && manifestFile.exists())
+                ? buildManifest.resolvedFormat()
+                : AppSettings.getDefaultVpkFormat();
+        buildManifest.setFormat(initialFormat);
+
+        packageFormatCombo.addItem(VpkBuildManifest.Format.UNORDERED);
+        packageFormatCombo.addItem(VpkBuildManifest.Format.ORDERED);
+        packageFormatCombo.setSelectedItem(initialFormat);
+        packageFormatCombo.addActionListener(event -> {
+            VpkBuildManifest.Format selected = (VpkBuildManifest.Format) packageFormatCombo.getSelectedItem();
+            if (selected != null) {
+                buildManifest.setFormat(selected);
+                if (componentTreePanel != null) {
+                    componentTreePanel.setFormat(selected);
+                }
+            }
+        });
+
         detailsTab = FormBuilder.createFormBuilder()
                 .addLabeledComponent("Name:", nameField, 5, true)
                 .addLabeledComponent("Author:", authorField, 5, true)
                 .addLabeledComponent("Summary:", summaryField, 5, true)
                 .addLabeledComponent("Description:", descriptionField, 5, true)
+                .addLabeledComponent(PackageFormatHelp.createLabelWithHelp("Package Format:", null), packageFormatCombo, 5, true)
                 .addComponentFillVertically(new JBPanel<>(), 0)
                 .getPanel();
         detailsTab.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
 
-        includeSdk.setText("Include Java SDK");
-        deploymentOptions.addItem(VaultPackage.JavaSdk.DeploymentOption.REPLACE_ALL);
-        deploymentOptions.addItem(VaultPackage.JavaSdk.DeploymentOption.INCREMENTAL);
-        deploymentOptions.addItem(VaultPackage.JavaSdk.DeploymentOption.DELETE_ALL);
+        includeSdkCheckBox.setText("Include Java SDK");
+        deploymentOptionCombo.addItem(VaultPackage.JavaSdk.DeploymentOption.REPLACE_ALL);
+        deploymentOptionCombo.addItem(VaultPackage.JavaSdk.DeploymentOption.INCREMENTAL);
+        deploymentOptionCombo.addItem(VaultPackage.JavaSdk.DeploymentOption.DELETE_ALL);
 
         javaSdkTab = FormBuilder.createFormBuilder()
-                .addComponent(includeSdk, 5)
-                .addLabeledComponent("SDK Path:", sdkPath, 5, true)
-                .addLabeledComponent("Deployment Options:", deploymentOptions, 5, true)
+                .addComponent(includeSdkCheckBox, 5)
+                .addLabeledComponent("SDK Path:", sdkPathField, 5, true)
+                .addLabeledComponent("Deployment Options:", deploymentOptionCombo, 5, true)
                 .addComponentFillVertically(new JBPanel<>(), 0)
                 .getPanel();
         javaSdkTab.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
 
         if (buildManifest.getJavaSdk() != null) {
-            includeSdk.setSelected(true);
-            sdkPath.setText(buildManifest.getJavaSdk().getPath());
-            deploymentOptions.setSelectedItem(buildManifest.getJavaSdk().getDeploymentOption());
+            includeSdkCheckBox.setSelected(true);
+            sdkPathField.setText(buildManifest.getJavaSdk().getPath());
+            deploymentOptionCombo.setSelectedItem(buildManifest.getJavaSdk().getDeploymentOption());
         }
 
-        componentsTab.add(new ComponentTreePanel(toolboxProject, buildManifest), BorderLayout.CENTER);
+        componentTreePanel = new ComponentTreePanel(toolboxProject, buildManifest);
+        componentsTab.add(componentTreePanel, BorderLayout.CENTER);
         webSdkTab.add(new DistributionTreePanel(toolboxProject, buildManifest), BorderLayout.CENTER);
 
         optionsTabbedPane.addTab("Details", detailsTab);
@@ -219,31 +290,51 @@ public class DesignPackageDialog extends DialogWrapper {
 
         FileChooserDescriptor fileChooserDescriptor = FileChooserDescriptorFactory.createSingleFileOrFolderDescriptor();
         fileChooserDescriptor.setForcedToUseIdeaFileChooser(true);
-        VirtualFile projectFile = VfsUtil.findFileByIoFile(new File(toolboxProject.getProject().getBasePath()), true);
-        fileChooserDescriptor.setRoots(getSdkFolders(projectFile));
+        VirtualFile projectBaseDirectory = VfsUtil.findFileByIoFile(new File(toolboxProject.getProject().getBasePath()), true);
+        fileChooserDescriptor.setRoots(getSdkFolders(projectBaseDirectory));
 
-        sdkPath.addBrowseFolderListener(toolboxProject.getProject(), fileChooserDescriptor);
+        sdkPathField.addBrowseFolderListener(toolboxProject.getProject(), fileChooserDescriptor);
 
-        sdkPath.addDocumentListener(new DocumentListener() {
+        sdkPathField.addDocumentListener(new DocumentListener() {
+            /**
+             * Converts a newly chosen absolute SDK path into a project-relative one.
+             *
+             * @param event the document event
+             */
             @Override
-            public void insertUpdate(DocumentEvent e) { updatePath(); }
+            public void insertUpdate(DocumentEvent event) { updatePath(); }
+            /**
+             * Ignores text removal; only inserted paths need converting.
+             *
+             * @param event the document event
+             */
             @Override
-            public void removeUpdate(DocumentEvent e) { }
+            public void removeUpdate(DocumentEvent event) { }
+            /**
+             * Ignores attribute changes, which do not affect the path text.
+             *
+             * @param event the document event
+             */
             @Override
-            public void changedUpdate(DocumentEvent e) { }
+            public void changedUpdate(DocumentEvent event) { }
 
+            /**
+             * Strips the project base path from the SDK path field when it holds an absolute
+             * path inside the project, leaving a project-relative path. The update is deferred
+             * because the document cannot be modified from within its own listener.
+             */
             private void updatePath() {
-                String path = sdkPath.getText();
+                String path = sdkPathField.getText();
                 if (path != null && path.startsWith(toolboxProject.getProject().getBasePath())) {
                     ApplicationManager.getApplication().invokeLater(() -> {
                         String newPath = path.replace(toolboxProject.getProject().getBasePath(), "");
-                        sdkPath.setText(newPath);
+                        sdkPathField.setText(newPath);
                     });
                 }
             }
         });
 
-        includeSdk.addActionListener(e -> toggleControls());
+        includeSdkCheckBox.addActionListener(event -> toggleControls());
         toggleControls();
 
         return mainPanel;
@@ -263,25 +354,25 @@ public class DesignPackageDialog extends DialogWrapper {
      * Toggles the availability of SDK-related controls based on whether the "Include Java SDK" checkbox is selected.
      */
     private void toggleControls() {
-        sdkPath.setEnabled(includeSdk.isSelected());
-        deploymentOptions.setEnabled(includeSdk.isSelected());
-        sdkPath.setEditable(false);
-        if (includeSdk.isSelected()) {
+        sdkPathField.setEnabled(includeSdkCheckBox.isSelected());
+        deploymentOptionCombo.setEnabled(includeSdkCheckBox.isSelected());
+        sdkPathField.setEditable(false);
+        if (includeSdkCheckBox.isSelected()) {
             if (buildManifest.getJavaSdk() == null) {
                 buildManifest.setJavaSdk(new VpkBuildManifest.JavaSdk());
             }
             if (buildManifest.getJavaSdk().getPath() == null) {
                 buildManifest.getJavaSdk().setPath(DEFAULT_JAVA_PATH);
-                sdkPath.setText(buildManifest.getJavaSdk().getPath());
+                sdkPathField.setText(buildManifest.getJavaSdk().getPath());
             }
             if (buildManifest.getJavaSdk().getDeploymentOption() == null) {
                 buildManifest.getJavaSdk().setDeploymentOption(VaultPackage.JavaSdk.DeploymentOption.REPLACE_ALL);
-                deploymentOptions.setSelectedItem(buildManifest.getJavaSdk().getDeploymentOption());
+                deploymentOptionCombo.setSelectedItem(buildManifest.getJavaSdk().getDeploymentOption());
             }
         } else {
             buildManifest.setJavaSdk(null);
-            sdkPath.setText("");
-            deploymentOptions.setSelectedIndex(-1);
+            sdkPathField.setText("");
+            deploymentOptionCombo.setSelectedIndex(-1);
         }
     }
 
@@ -310,42 +401,46 @@ public class DesignPackageDialog extends DialogWrapper {
 
     /**
      * Persists the current dialog configuration to the VPK manifest file.
+     *
+     * @return {@code true} if the manifest file was written
      */
-    private void save() {
+    private boolean save() {
         try {
             String name = (nameField.getText() != null) ? nameField.getText().toUpperCase() : null;
             if (manifestFile == null) {
                 String packageName = name != null && !name.isEmpty() ? name : "NEW_PACKAGE";
-                File projectDir = new File(toolboxProject.getVpkDirectory(), packageName);
-                File packagesDir = new File(projectDir, "packages");
-                packagesDir.mkdirs();
-
-                manifestFile = new File(packagesDir, packageName + ".json");
+                manifestFile = newPackageManifestFile(packageName);
+                manifestFile.getParentFile().mkdirs();
             }
             buildManifest.setName(name);
             buildManifest.setAuthor(authorField.getText());
             buildManifest.setSummary(summaryField.getText());
             buildManifest.setDescription(descriptionField.getText());
             buildManifest.setPackageType(VaultPackage.PackageType.MIGRATION);
+            buildManifest.setFormat((VpkBuildManifest.Format) packageFormatCombo.getSelectedItem());
 
-            if (includeSdk.isSelected()) {
+            if (includeSdkCheckBox.isSelected()) {
                 if (buildManifest.getJavaSdk() == null) {
                     buildManifest.setJavaSdk(new VpkBuildManifest.JavaSdk());
                 }
-                buildManifest.getJavaSdk().setPath(sdkPath.getText());
+                buildManifest.getJavaSdk().setPath(sdkPathField.getText());
                 buildManifest.getJavaSdk().setDeploymentOption(getJavaSdkDeploymentOption());
             } else {
                 buildManifest.setJavaSdk(null);
             }
 
-            buildManifest.save(manifestFile);
-
-            VirtualFile vLogsDir = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(toolboxProject.getVpkDirectory());
-            if (vLogsDir != null) {
-                vLogsDir.refresh(false, true);
+            if (!buildManifest.save(manifestFile)) {
+                return false;
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+
+            VirtualFile vpkVirtualDirectory = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(toolboxProject.getVpkDirectory());
+            if (vpkVirtualDirectory != null) {
+                vpkVirtualDirectory.refresh(false, true);
+            }
+            return true;
+        } catch (Exception saveFailure) {
+            logger.error(saveFailure.getMessage(), saveFailure);
+            return false;
         }
     }
 }

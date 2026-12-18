@@ -18,14 +18,17 @@ public class RelationshipMeta {
         return name;
     }
 
+    /** @param name the relationship API name */
     public void setName(String name) {
         this.name = name;
     }
 
+    /** @return the human-readable label, or {@code null} */
     public String getLabel() {
         return label;
     }
 
+    /** @param label the human-readable label, may be {@code null} */
     public void setLabel(String label) {
         this.label = label;
     }
@@ -35,6 +38,7 @@ public class RelationshipMeta {
         return type;
     }
 
+    /** @param type the relationship type */
     public void setType(String type) {
         this.type = type;
     }
@@ -44,6 +48,7 @@ public class RelationshipMeta {
         return referencedObject;
     }
 
+    /** @param referencedObject the API name of the object this relationship points to, may be {@code null} */
     public void setReferencedObject(String referencedObject) {
         this.referencedObject = referencedObject;
     }

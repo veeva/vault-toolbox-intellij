@@ -1,11 +1,13 @@
 package com.veeva.vault.toolbox.intellij.ui.fileviewer;
 
+import com.veeva.vault.toolbox.intellij.ui.FailureText;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.EditorFactory;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Disposer;
+import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.ui.components.JBPanel;
@@ -36,15 +38,15 @@ public class TextDataViewerPanel extends JBPanel<TextDataViewerPanel> {
         setLayout(new BorderLayout());
         
         try {
-            String content = new String(Files.readAllBytes(textFile.toPath()), StandardCharsets.UTF_8);
+            String content = StringUtil.convertLineSeparators(new String(Files.readAllBytes(textFile.toPath()), StandardCharsets.UTF_8));
             
-            VirtualFile vFile = LocalFileSystem.getInstance().findFileByIoFile(textFile);
+            VirtualFile virtualFile = LocalFileSystem.getInstance().findFileByIoFile(textFile);
             
             Document document = EditorFactory.getInstance().createDocument(content);
             document.setReadOnly(true);
             
-            if (vFile != null) {
-                editor = EditorFactory.getInstance().createEditor(document, project, vFile, true);
+            if (virtualFile != null) {
+                editor = EditorFactory.getInstance().createEditor(document, project, virtualFile, true);
             } else {
                 editor = EditorFactory.getInstance().createViewer(document, project);
             }
@@ -56,10 +58,10 @@ public class TextDataViewerPanel extends JBPanel<TextDataViewerPanel> {
             });
             
             add(editor.getComponent(), BorderLayout.CENTER);
-        } catch (Exception e) {
+        } catch (Exception loadFailure) {
             JBTextArea textArea = new JBTextArea();
             textArea.setEditable(false);
-            textArea.setText("Error loading file: " + e.getMessage());
+            textArea.setText("Couldn't open the file: " + FailureText.of(loadFailure));
             add(new JBScrollPane(textArea), BorderLayout.CENTER);
         }
     }

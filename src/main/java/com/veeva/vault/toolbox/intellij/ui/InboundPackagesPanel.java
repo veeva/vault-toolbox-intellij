@@ -1,11 +1,15 @@
 package com.veeva.vault.toolbox.intellij.ui;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import com.intellij.icons.AllIcons;
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ModalityState;
+import com.intellij.openapi.Disposable;
+import com.intellij.openapi.util.Disposer;
 import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -41,22 +45,31 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Supports viewing deployment logs, downloading remote logs, and status tracking.
  */
 public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.QueryResult> {
+    private static final Logger logger = LoggerFactory.getLogger(InboundPackagesPanel.class);
 
     /**
      * Initializes the inbound packages panel with the specified project context.
      *
-     * @param toolboxProject The toolbox project context.
+     * @param toolboxProject   The toolbox project context.
+     * @param parentDisposable Disposable whose disposal removes the connection listener this panel
+     *                         registers on the project-wide toolbox project.
      */
-    public InboundPackagesPanel(ToolboxProject toolboxProject) {
+    public InboundPackagesPanel(ToolboxProject toolboxProject, Disposable parentDisposable) {
         super(toolboxProject);
         initUI();
 
-        toolboxProject.addConnectionListener(new ConnectionListener() {
+        ConnectionListener connectionListener = new ConnectionListener() {
+            /**
+             * Reloads the inbound packages once a Vault connection is established.
+             */
             @Override
             public void connected() {
                 ApplicationManager.getApplication().invokeLater(InboundPackagesPanel.this::loadData);
             }
 
+            /**
+             * Clears the table when the Vault connection ends.
+             */
             @Override
             public void disconnected() {
                 ApplicationManager.getApplication().invokeLater(() -> {
@@ -65,16 +78,25 @@ public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.
                     filterAndUpdateTable();
                 });
             }
-        });
+        };
+        toolboxProject.addConnectionListener(connectionListener);
+        Disposer.register(parentDisposable, () -> toolboxProject.removeConnectionListener(connectionListener));
 
         MouseAdapter localMouseAdapter = new MouseAdapter() {
+            /**
+             * Opens a package's downloaded log folder: a single click on the View icon or a double
+             * click elsewhere on the row opens it in the file viewer, and a single click on the
+             * Locate icon selects it in the Project view.
+             *
+             * @param mouseEvent The mouse click event on the deployment table.
+             */
             @Override
-            public void mouseClicked(MouseEvent e) {
-                int row = deploymentTable.rowAtPoint(e.getPoint());
-                int col = deploymentTable.columnAtPoint(e.getPoint());
+            public void mouseClicked(MouseEvent mouseEvent) {
+                int row = deploymentTable.rowAtPoint(mouseEvent.getPoint());
+                int column = deploymentTable.columnAtPoint(mouseEvent.getPoint());
 
-                if (row >= 0 && col >= 0) {
-                    String colName = deploymentTable.getColumnName(col);
+                if (row >= 0 && column >= 0) {
+                    String columnName = deploymentTable.getColumnName(column);
                     DeploymentItem<QueryResponse.QueryResult> item = allItems.get(deploymentTable.convertRowIndexToModel(row));
 
                     if (item.isLocal()) {
@@ -85,18 +107,18 @@ public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.
                             File logDir = new File(toolboxProject.getLogsDirectory(), "deployment/" + toolboxProject.getVaultId() + "/" + packageName + "." + packageId);
 
                             if (logDir.exists()) {
-                                boolean isActionIcon = "View".equals(colName) || "Locate".equals(colName);
+                                boolean isActionIcon = "View".equals(columnName) || "Locate".equals(columnName);
 
-                                if ((isActionIcon && e.getClickCount() == 1) || (!isActionIcon && e.getClickCount() == 2)) {
-                                    if ("Locate".equals(colName)) {
-                                        VirtualFile vFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(logDir);
-                                        if (vFile != null) {
+                                if ((isActionIcon && mouseEvent.getClickCount() == 1) || (!isActionIcon && mouseEvent.getClickCount() == 2)) {
+                                    if ("Locate".equals(columnName)) {
+                                        VirtualFile virtualFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(logDir);
+                                        if (virtualFile != null) {
                                             ApplicationManager.getApplication().invokeLater(() -> {
                                                 ToolWindow projectViewToolWindow = ToolWindowManager.getInstance(toolboxProject.getProject())
                                                         .getToolWindow(ToolWindowId.PROJECT_VIEW);
 
                                                 if (projectViewToolWindow != null) {
-                                                    Runnable selectFile = () -> ProjectView.getInstance(toolboxProject.getProject()).select(null, vFile, false);
+                                                    Runnable selectFile = () -> ProjectView.getInstance(toolboxProject.getProject()).select(null, virtualFile, false);
 
                                                     if (!projectViewToolWindow.isVisible()) {
                                                         projectViewToolWindow.show(selectFile);
@@ -116,14 +138,19 @@ public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.
                 }
             }
 
+            /**
+             * Shows a hand cursor while hovering over a View or Locate icon, and the default cursor elsewhere.
+             *
+             * @param mouseEvent The mouse move event on the deployment table.
+             */
             @Override
-            public void mouseMoved(MouseEvent e) {
-                int row = deploymentTable.rowAtPoint(e.getPoint());
-                int col = deploymentTable.columnAtPoint(e.getPoint());
-                if (row >= 0 && col >= 0) {
-                    String colName = deploymentTable.getColumnName(col);
-                    if ("View".equals(colName) || "Locate".equals(colName)) {
-                        Object value = deploymentTable.getValueAt(row, col);
+            public void mouseMoved(MouseEvent mouseEvent) {
+                int row = deploymentTable.rowAtPoint(mouseEvent.getPoint());
+                int column = deploymentTable.columnAtPoint(mouseEvent.getPoint());
+                if (row >= 0 && column >= 0) {
+                    String columnName = deploymentTable.getColumnName(column);
+                    if ("View".equals(columnName) || "Locate".equals(columnName)) {
+                        Object value = deploymentTable.getValueAt(row, column);
                         if (value != null) {
                             deploymentTable.setCursor(new Cursor(Cursor.HAND_CURSOR));
                             return;
@@ -159,21 +186,21 @@ public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.
 
         TableCellRenderer defaultIconRenderer = table.getDefaultRenderer(Icon.class);
 
-        TableCellRenderer clickableIconRenderer = (tbl, value, isSelected, hasFocus, row, column) -> {
-            Component c = defaultIconRenderer.getTableCellRendererComponent(tbl, value, isSelected, hasFocus, row, column);
-            if (c instanceof JComponent) {
-                String colName = table.getColumnName(column);
+        TableCellRenderer clickableIconRenderer = (renderedTable, value, isSelected, hasFocus, row, column) -> {
+            Component component = defaultIconRenderer.getTableCellRendererComponent(renderedTable, value, isSelected, hasFocus, row, column);
+            if (component instanceof JComponent) {
+                String columnName = table.getColumnName(column);
                 if (value != null) {
-                    if ("View".equals(colName)) {
-                        ((JComponent) c).setToolTipText("Open in File Viewer");
-                    } else if ("Locate".equals(colName)) {
-                        ((JComponent) c).setToolTipText("Locate in Project Tree");
+                    if ("View".equals(columnName)) {
+                        ((JComponent) component).setToolTipText("Open in File Viewer");
+                    } else if ("Locate".equals(columnName)) {
+                        ((JComponent) component).setToolTipText("Locate in Project Tree");
                     }
                 } else {
-                    ((JComponent) c).setToolTipText(null);
+                    ((JComponent) component).setToolTipText(null);
                 }
             }
-            return c;
+            return component;
         };
 
         table.getColumnModel().getColumn(1).setCellRenderer(clickableIconRenderer);
@@ -197,29 +224,32 @@ public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.
         DefaultActionGroup actionGroup = new DefaultActionGroup();
 
         actionGroup.add(new AnAction("Download", "Download selected package logs", AllIcons.Actions.Download) {
+            /**
+             * Downloads the deployment logs of every checked package that has none locally, then
+             * refreshes the project, reloads the table and reports how many downloads failed.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 List<DeploymentItem<QueryResponse.QueryResult>> selected = getSelectedItems();
                 if (selected.isEmpty()) return;
 
                 final AtomicInteger downloadsRemaining = new AtomicInteger(selected.size());
+                final AtomicInteger downloadsFailed = new AtomicInteger();
 
                 Runnable onAllDownloadsComplete = () -> ApplicationManager.getApplication().invokeLater(() -> {
                     if (toolboxProject != null) {
                         toolboxProject.refresh();
                     }
                     loadData();
-                    Messages.showInfoMessage(
-                            toolboxProject.getProject(),
-                            "Successfully downloaded deployment logs for " + selected.size() + " package(s).",
-                            "Download Complete"
-                    );
+                    showDownloadSummary(selected.size(), downloadsFailed.get());
                 });
 
                 for (DeploymentItem<QueryResponse.QueryResult> item : selected) {
-                    QueryResponse.QueryResult qr = item.getItem();
-                    String packageId = qr.getString("id");
-                    String packageName = qr.getString("name__v");
+                    QueryResponse.QueryResult packageRecord = item.getItem();
+                    String packageId = packageRecord.getString("id");
+                    String packageName = packageRecord.getString("name__v");
                     if (packageId != null) {
                         File logDir = new File(toolboxProject.getLogsDirectory(), "deployment/" + toolboxProject.getVaultId() + "/" + packageName + "." + packageId);
                         if (logDir.exists() && logDir.isDirectory() && logDir.list() != null && logDir.list().length > 0) {
@@ -232,9 +262,16 @@ public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.
                         ApplicationManager.getApplication().invokeLater(() -> {
                             DownloadDeploymentLogsTask task =
                                     new DownloadDeploymentLogsTask(toolboxProject.getProject(), packageId, packageName) {
+                                        /**
+                                         * Counts the download as failed unless it succeeded, then reports
+                                         * the outcome once every selected package has finished.
+                                         */
                                         @Override
                                         public void onFinished() {
                                             super.onFinished();
+                                            if (!isSucceeded()) {
+                                                downloadsFailed.incrementAndGet();
+                                            }
                                             if (downloadsRemaining.decrementAndGet() == 0) {
                                                 onAllDownloadsComplete.run();
                                             }
@@ -243,6 +280,7 @@ public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.
                             task.queue();
                         });
                     } else {
+                        downloadsFailed.incrementAndGet();
                         if (downloadsRemaining.decrementAndGet() == 0) {
                             onAllDownloadsComplete.run();
                         }
@@ -250,21 +288,34 @@ public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.
                 }
             }
 
+            /**
+             * Enables the action only while at least one package is checked.
+             *
+             * @param actionEvent The action event whose presentation is updated.
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
-                e.getPresentation().setEnabled(!getSelectedItems().isEmpty());
+            public void update(@NotNull AnActionEvent actionEvent) {
+                actionEvent.getPresentation().setEnabled(!getSelectedItems().isEmpty());
             }
         });
 
         actionGroup.add(new AnAction("Clear Local Logs", "Delete local logs for selected packages", AllIcons.Actions.Cancel) {
+            /**
+             * Deletes the local deployment logs of the checked packages after confirmation, then
+             * refreshes the logs directory and reloads the table.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 List<DeploymentItem<QueryResponse.QueryResult>> selected = getSelectedItems();
                 if (!selected.isEmpty()) {
-                    int confirm = JOptionPane.showConfirmDialog(InboundPackagesPanel.this,
-                            "Are you sure you want to delete local logs for " + selected.size() + " package(s)?",
-                            "Confirm Delete", JOptionPane.YES_NO_OPTION);
-                    if (confirm == JOptionPane.YES_OPTION) {
+                    String packageCount = selected.size() == 1 ? "1 package" : selected.size() + " packages";
+                    int confirm = Messages.showOkCancelDialog(InboundPackagesPanel.this,
+                            "Delete the downloaded deployment logs of " + packageCount + "? The packages in Vault are kept.",
+                            "Delete Deployment Logs", "Delete", Messages.getCancelButton(), Messages.getQuestionIcon());
+                    if (confirm == Messages.OK) {
+                        List<String> failedPackages = new ArrayList<>();
                         for (DeploymentItem<QueryResponse.QueryResult> item : selected) {
                             String packageId = item.getItem().getString("id");
                             String packageName = item.getItem().getString("name__v");
@@ -273,7 +324,10 @@ public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.
                                 if (logDir.exists()) {
                                     try {
                                         FileUtils.deleteDirectory(logDir);
-                                    } catch (IOException ignored) {}
+                                    } catch (IOException deleteFailure) {
+                                        logger.warn("Could not delete deployment logs " + logDir, deleteFailure);
+                                        failedPackages.add(packageName + ": " + FailureText.of(deleteFailure));
+                                    }
                                 }
                             }
                         }
@@ -286,29 +340,63 @@ public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.
                         if (toolboxProject != null) {
                             toolboxProject.refresh();
                         }
+                        if (!failedPackages.isEmpty()) {
+                            Messages.showErrorDialog(InboundPackagesPanel.this,
+                                    "Couldn't delete the deployment logs of " + failedPackages.size() + " of " + packageCount + ":\n"
+                                            + String.join("\n", failedPackages), "Delete Deployment Logs");
+                        }
                         loadData();
                     }
                 }
             }
 
+            /**
+             * Enables the action only when at least one checked package has local logs.
+             *
+             * @param actionEvent The action event whose presentation is updated.
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent actionEvent) {
                 List<DeploymentItem<QueryResponse.QueryResult>> selected = getSelectedItems();
                 boolean anyLocal = selected.stream().anyMatch(DeploymentItem::isLocal);
-                e.getPresentation().setEnabled(!selected.isEmpty() && anyLocal);
+                actionEvent.getPresentation().setEnabled(!selected.isEmpty() && anyLocal);
             }
         });
 
         actionGroup.addSeparator();
 
         actionGroup.add(new AnAction("Refresh", "Refresh inbound packages", AllIcons.Actions.Refresh) {
+            /**
+             * Reloads the inbound packages from Vault.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 loadData();
             }
         });
 
         return actionGroup;
+    }
+
+    /**
+     * Tells the user how the deployment log download went: an information message when every
+     * selected package has its logs, otherwise a warning with the number that failed.
+     *
+     * @param packageCount  the number of packages selected for download
+     * @param failedCount   the number of packages whose logs could not be downloaded
+     */
+    private void showDownloadSummary(int packageCount, int failedCount) {
+        if (failedCount == 0) {
+            Messages.showInfoMessage(toolboxProject.getProject(),
+                    "Downloaded deployment logs for " + packageCount + " package(s).",
+                    "Download Complete");
+        } else {
+            Messages.showWarningDialog(toolboxProject.getProject(),
+                    "Could not download deployment logs for " + failedCount + " of " + packageCount + " package(s).",
+                    "Download Incomplete");
+        }
     }
 
     /**
@@ -366,14 +454,16 @@ public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.
                     allItems.addAll(newItems);
                     
                     if (finalIsError) {
-                        JOptionPane.showMessageDialog(this, "Error fetching inbound packages: " + finalErrorMsg, "Query Error", JOptionPane.ERROR_MESSAGE);
+                        Messages.showErrorDialog(this, "Vault couldn't return the inbound packages: "
+                                + (finalErrorMsg != null && !finalErrorMsg.isBlank() ? finalErrorMsg : "Vault returned no details"),
+                                "Inbound Packages");
                     }
                     filterAndUpdateTable();
 
 
                 });
-            } catch (Exception e) {
-                if (toolboxProject.handleSessionExpiration(e)) {
+            } catch (Exception loadFailure) {
+                if (toolboxProject.handleSessionExpiration(loadFailure)) {
                     SwingUtilities.invokeLater(() -> {
                         allItems.clear();
                         tableModel.setRowCount(0);
@@ -397,22 +487,22 @@ public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.
      */
     @Override
     protected void populateRow(DeploymentItem<QueryResponse.QueryResult> item) {
-        QueryResponse.QueryResult qr = item.getItem();
+        QueryResponse.QueryResult packageRecord = item.getItem();
 
         String deploymentStatus = "";
-        if (qr.getListString("deployment_status__v") != null && !qr.getListString("deployment_status__v").isEmpty()) {
-            deploymentStatus = qr.getListString("deployment_status__v").get(0);
+        if (packageRecord.getListString("deployment_status__v") != null && !packageRecord.getListString("deployment_status__v").isEmpty()) {
+            deploymentStatus = packageRecord.getListString("deployment_status__v").get(0);
         }
 
         tableModel.addRow(new Object[]{
                 false,
                 item.isLocal() ? AllIcons.Actions.Show : null,
                 item.isLocal() ? AllIcons.General.Locate : null,
-                qr.getString("name__v"),
-                qr.getString("summary__v"),
-                qr.getString("description__v"),
+                packageRecord.getString("name__v"),
+                packageRecord.getString("summary__v"),
+                packageRecord.getString("description__v"),
                 formatStatus(deploymentStatus),
-                Date.formatVaultDateTime(qr.getString("modified_date__v"))
+                Date.formatVaultDateTime(packageRecord.getString("modified_date__v"))
         });
     }
 
@@ -441,5 +531,15 @@ public class InboundPackagesPanel extends AbstractDeploymentPanel<QueryResponse.
             case "queued__v": return "Queued";
             default: return status;
         }
+    }
+
+    /**
+     * The text shown when the table has no packages.
+     *
+     * @return the empty table text
+     */
+    @Override
+    protected String getEmptyTableText() {
+        return "No inbound packages in this Vault";
     }
 }

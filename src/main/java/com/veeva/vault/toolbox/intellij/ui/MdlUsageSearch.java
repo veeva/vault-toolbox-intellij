@@ -1,8 +1,8 @@
 package com.veeva.vault.toolbox.intellij.ui;
 
 import com.intellij.openapi.application.ApplicationManager;
-import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.util.Computable;
+import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
@@ -84,6 +84,9 @@ public final class MdlUsageSearch {
 
             /**
              * Recursively scans files and directories for references matching the specified pattern.
+             * Line separators are normalized to {@code \n} before matching, so match offsets agree
+             * with the document offsets {@link OpenFileDescriptor} navigates to, even in files
+             * saved with {@code \r\n} line endings.
              *
              * @param file      the file or directory to scan
              * @param pattern   the regular expression pattern to match
@@ -102,8 +105,8 @@ public final class MdlUsageSearch {
                 }
                 String text = ApplicationManager.getApplication().runReadAction((Computable<String>) () -> {
                     try {
-                        return VfsUtilCore.loadText(file);
-                    } catch (Exception e) {
+                        return StringUtil.convertLineSeparators(VfsUtilCore.loadText(file));
+                    } catch (Exception loadFailure) {
                         return null;
                     }
                 });
@@ -139,8 +142,7 @@ public final class MdlUsageSearch {
                 .createPopupChooserBuilder(matches)
                 .setTitle("Usages of '" + apiName + "' (" + matches.size() + ")")
                 .setItemChosenCallback(match -> ApplicationManager.getApplication().invokeLater(() ->
-                        FileEditorManager.getInstance(project)
-                                .openTextEditor(new OpenFileDescriptor(project, match.file, match.offset), true)))
+                        new OpenFileDescriptor(project, match.file, match.offset).navigate(true)))
                 .createPopup()
                 .showInCenterOf(source);
     }

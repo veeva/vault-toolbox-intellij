@@ -11,6 +11,7 @@ import org.jetbrains.annotations.NotNull;
  * each MDL file.
  */
 public class MdlSyntaxHighlighterFactory extends SyntaxHighlighterFactory {
+    /** Returns a new MDL syntax highlighter; the project and file are not used. */
     @NotNull
     @Override
     public SyntaxHighlighter getSyntaxHighlighter(Project project, VirtualFile virtualFile) {

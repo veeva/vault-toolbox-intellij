@@ -1,7 +1,7 @@
 package com.veeva.vault.toolbox.intellij.actions;
 
 import com.intellij.openapi.actionSystem.AnActionEvent;
-import com.intellij.openapi.fileEditor.FileEditorManager;
+import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -17,11 +17,22 @@ import org.jetbrains.annotations.Nullable;
  */
 public class VaultGoToDefinitionAction extends MdlEditorActionBase {
 
+    /**
+     * Enables the action when the reference under the caret has an extracted definition folder.
+     *
+     * @param ref the reference under the caret, or {@code null}
+     * @return {@code true} when the definition can be opened
+     */
     @Override
     protected boolean isEnabled(@Nullable MdlReferenceResolver.Ref ref) {
         return ref != null && MdlDefinitionNavigator.folderFor(ref.kind) != null;
     }
 
+    /**
+     * Opens the extracted {@code .mdl} definition of the reference under the caret, or explains why it cannot.
+     *
+     * @param e the action event
+     */
     @Override
     public void actionPerformed(@NotNull AnActionEvent e) {
         Project project = e.getProject();
@@ -37,6 +48,6 @@ public class VaultGoToDefinitionAction extends MdlEditorActionBase {
                     "Go to Definition");
             return;
         }
-        FileEditorManager.getInstance(project).openFile(target, true);
+        new OpenFileDescriptor(project, target).navigate(true);
     }
 }

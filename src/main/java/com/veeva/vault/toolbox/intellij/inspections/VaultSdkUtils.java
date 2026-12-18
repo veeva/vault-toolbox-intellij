@@ -19,6 +19,7 @@ public final class VaultSdkUtils {
     private static final Key<CachedValue<Boolean>> SDK_PRESENT_KEY = Key.create("vault.sdk.present");
     private static final String SDK_SENTINEL = "com.veeva.vault.sdk.api.core.ServiceLocator";
 
+    /** Prevents instantiation of this static utility class. */
     private VaultSdkUtils() {}
 
     /**

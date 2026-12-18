@@ -23,24 +23,28 @@ public class VqlParserDefinition implements ParserDefinition {
 
     private static final TokenSet STRINGS = TokenSet.create(VqlLexer.STRING);
 
+    /** Returns a new {@link VqlLexer}; the project is not used. */
     @NotNull
     @Override
     public Lexer createLexer(Project project) {
         return new VqlLexer();
     }
 
+    /** Returns an empty set because VQL has no comment tokens. */
     @NotNull
     @Override
     public TokenSet getCommentTokens() {
         return TokenSet.EMPTY;
     }
 
+    /** Returns the set holding the VQL string token. */
     @NotNull
     @Override
     public TokenSet getStringLiteralElements() {
         return STRINGS;
     }
 
+    /** Returns a parser that consumes every token under a single root marker, producing a flat tree. */
     @NotNull
     @Override
     public PsiParser createParser(final Project project) {
@@ -54,18 +58,32 @@ public class VqlParserDefinition implements ParserDefinition {
         };
     }
 
+    /** Returns {@link #FILE}, the root element type of VQL documents. */
     @NotNull
     @Override
     public IFileElementType getFileNodeType() {
         return FILE;
     }
 
+    /**
+     * Creates the VQL PSI file for a document.
+     *
+     * @param viewProvider the view provider supplying the document content
+     * @return a new {@link VqlFile}
+     */
     @NotNull
     @Override
     public PsiFile createFile(@NotNull FileViewProvider viewProvider) {
         return new VqlFile(viewProvider);
     }
 
+    /**
+     * Always fails because the flat VQL tree has no composite nodes to wrap.
+     *
+     * @param node the AST node to wrap
+     * @return never returns normally
+     * @throws UnsupportedOperationException always
+     */
     @NotNull
     @Override
     public PsiElement createElement(ASTNode node) {

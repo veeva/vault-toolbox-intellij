@@ -1,21 +1,24 @@
 import org.jetbrains.changelog.Changelog
 import org.jetbrains.changelog.markdownToHTML
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
-import org.jetbrains.grammarkit.tasks.GenerateLexerTask
-import org.jetbrains.grammarkit.tasks.GenerateParserTask
+import org.jetbrains.intellij.platform.gradle.tasks.GenerateLexerTask
+import org.jetbrains.intellij.platform.gradle.tasks.GenerateParserTask
 
 plugins {
     id("java") // Java support
-    alias(libs.plugins.kotlin) // Kotlin support
     alias(libs.plugins.intelliJPlatform) // IntelliJ Platform Gradle Plugin
     alias(libs.plugins.changelog) // Gradle Changelog Plugin
     alias(libs.plugins.qodana) // Gradle Qodana Plugin
     alias(libs.plugins.kover) // Gradle Kover Plugin
-    alias(libs.plugins.grammarKit)
+    alias(libs.plugins.intelliJPlatformGrammarKit) // Grammar-Kit lexer and parser generation, part of the IntelliJ Platform Gradle Plugin
 }
 
 group = providers.gradleProperty("pluginGroup").get()
 version = providers.gradleProperty("pluginVersion").get()
+
+base {
+    archivesName = providers.gradleProperty("pluginName")
+}
 
 sourceSets {
     main {
@@ -26,8 +29,10 @@ sourceSets {
 }
 
 // Set the JVM language level used to build the project.
-kotlin {
-    jvmToolchain(21)
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
 }
 
 
@@ -64,23 +69,27 @@ dependencies {
         testFramework(TestFrameworkType.Platform)
         bundledPlugin("com.intellij.java")
     }
-    implementation("com.veeva.vault:vapil:26.1.0") {
+    implementation("com.veeva.vault:vapil:26.3.0") {
+        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib-common")
         exclude(group = "org.slf4j", module = "slf4j-api")
         exclude(group = "org.apache.logging.log4j", module = "log4j-slf4j2-impl")
         exclude(group = "org.apache.logging.log4j", module = "log4j-api")
         exclude(group = "org.apache.logging.log4j", module = "log4j-core")
     }
-    implementation("com.fasterxml.jackson.core:jackson-core:2.21.3")
-    implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-properties:2.21.3")
-    implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-xml:2.21.3")
-    implementation("org.json:json:20251224")
-    implementation("org.xerial:sqlite-jdbc:3.53.1.0")
+    implementation("com.fasterxml.jackson.core:jackson-core:2.22.1")
+    implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-properties:2.22.1")
+    implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-xml:2.22.1")
+    implementation("org.json:json:20261213")
+    implementation("org.xerial:sqlite-jdbc:3.55.0.0")
     implementation("com.opencsv:opencsv:5.12.0")
     implementation("org.jfree:jfreechart:1.5.6")
 }
 
 // Configure IntelliJ Platform Gradle Plugin - read more: https://plugins.jetbrains.com/docs/intellij/tools-intellij-platform-gradle-plugin-extension.html
 intellijPlatform {
+    // Names the zip folder, jar and sandbox directory without spaces; the name users see stays "Vault Toolbox"
+    projectName = providers.gradleProperty("pluginName")
+
     pluginConfiguration {
         id = providers.gradleProperty("pluginGroup")
         name = "Vault Toolbox"
@@ -114,7 +123,7 @@ intellijPlatform {
 
         ideaVersion {
             sinceBuild = providers.gradleProperty("pluginSinceBuild")
-            untilBuild = providers.gradleProperty("pluginUntilBuild")
+            untilBuild = provider { null } // No upper bound, as JetBrains recommends for 2024.3+
         }
 
         vendor {
@@ -140,8 +149,12 @@ intellijPlatform {
 
     pluginVerification {
         ides {
-            ide(providers.gradleProperty("platformType"), providers.gradleProperty("platformVersion"))
-            local(file("/Applications/IntelliJ IDEA.app/Contents"))
+            create(providers.gradleProperty("platformType"), providers.gradleProperty("platformVersion"))
+            val installedIntelliJ = file("/Applications/IntelliJ IDEA.app/Contents")
+            if (installedIntelliJ.exists()) {
+                local(installedIntelliJ) // Also verify against the IntelliJ IDEA installed on this machine, when there is one
+            }
+            latest() // Newest IntelliJ release, since there is no until-build to stop users installing on it
         }
     }
 }
@@ -169,22 +182,49 @@ tasks {
         gradleVersion = providers.gradleProperty("gradleVersion").get()
     }
 
+    // Test-only fix: the IntelliJ Platform test sandbox bundles both a
+    // log4j-to-slf4j (Log4j2 API -> SLF4J) and a log4j-slf4j2-impl
+    // (SLF4J -> Log4j2) bridge on the test runtime. Any plain unit test that
+    // calls org.slf4j.LoggerFactory.getLogger(...) (every core/ class here
+    // does, via a `private static final Logger logger` field) resolves to
+    // the log4j-slf4j2-impl provider, which refuses to initialize once it
+    // detects Log4j2's own LogManager is itself routed back through SLF4J
+    // (a circular bridge) - see org.apache.logging.slf4j.Log4jLoggerFactory
+    // #validateContext. Forcing Log4j2's LoggerContextFactory to the plain,
+    // dependency-free SimpleLoggerContextFactory (always bundled in
+    // log4j-api) breaks that circularity so core/ unit tests can log
+    // normally. This has no effect on `src/main` code or runtime plugin
+    // behavior; it only applies to the `test` task's forked JVM.
+    test {
+        systemProperty("log4j2.loggerContextFactory", "org.apache.logging.log4j.simple.SimpleLoggerContextFactory")
+
+        // Forward `-Dgolden.update=true` from the Gradle invocation into the
+        // forked test JVM. Gradle's own `-D` only sets a system property on
+        // the Gradle daemon/CLI process, not on the separate JVM that runs
+        // the tests, so without this the golden recorder could never be
+        // switched into record mode from the command line.
+        systemProperty("golden.update", providers.systemProperty("golden.update").getOrElse("false"))
+    }
+
     publishPlugin {
         dependsOn(patchChangelog)
+    }
+
+    composedJar {
+        archiveBaseName = providers.gradleProperty("pluginName")
     }
 
     withType<GenerateParserTask> {
         sourceFile.set(file("src/main/java/com/veeva/vault/toolbox/intellij/language/Mdl.bnf"))
         targetRootOutputDir.set(file("src/main/gen"))
-        pathToParser.set("/com/veeva/vault/toolbox/intellij/language/parser/MdlParser.java")
-        pathToPsiRoot.set("/com/veeva/vault/toolbox/intellij/language/psi")
-        purgeOldFiles.set(true)
+        // The lexer shares src/main/gen, and purging there deletes MdlLexer.java
+        purgeOldFiles.set(false)
     }
 
     withType<GenerateLexerTask> {
         sourceFile.set(file("src/main/java/com/veeva/vault/toolbox/intellij/language/Mdl.flex"))
-        targetOutputDir.set(file("src/main/gen/com/veeva/vault/toolbox/intellij/language"))
-        purgeOldFiles.set(true)
+        targetRootOutputDir.set(file("src/main/gen"))
+        packageName.set("com.veeva.vault.toolbox.intellij.language")
     }
 }
 

@@ -25,6 +25,11 @@ public class LoginDialog extends DialogWrapper {
         this.toolboxProject = toolboxProject;
         this.loginControl = new LoginPanel(toolboxProject, false);
         this.loginControl.setCredentialSaveHandler(pending -> toolboxProject.promptToSaveCredential(pending));
+        this.loginControl.setTokenRecoveryHandler((vaultDns, enteredToken) -> {
+            close(CANCEL_EXIT_CODE);
+            com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(() ->
+                    ApiAccessTokenRenewal.recoverWithPassword(toolboxProject, vaultDns, enteredToken));
+        });
         this.setModal(true);
         this.setUndecorated(true);
         this.setResizable(false);
@@ -40,7 +45,7 @@ public class LoginDialog extends DialogWrapper {
         JButton okButton = this.getButton(this.getOKAction());
 
         if (okButton != null) {
-            okButton.setText("Connecting...");
+            okButton.setText("Connecting");
             okButton.setEnabled(false);
         }
 
@@ -65,6 +70,11 @@ public class LoginDialog extends DialogWrapper {
         );
     }
 
+    /**
+     * Supplies the login form as the body of the dialog.
+     *
+     * @return the login control shown in the dialog
+     */
     @Nullable
     @Override
     protected JComponent createCenterPanel() {

@@ -64,13 +64,20 @@ public class DeveloperProfilerSessionPanel extends AbstractDeveloperSessionPanel
         setupIconRenderer();
 
         MouseAdapter localMouseAdapter = new MouseAdapter() {
+            /**
+             * Opens a downloaded session folder: a single click on the View icon or a double click
+             * elsewhere on the row opens it in the file viewer, and a single click on the Locate icon
+             * selects it in the Project view.
+             *
+             * @param mouseEvent The mouse click event on the session table.
+             */
             @Override
-            public void mouseClicked(MouseEvent e) {
-                int row = sessionTable.rowAtPoint(e.getPoint());
-                int col = sessionTable.columnAtPoint(e.getPoint());
+            public void mouseClicked(MouseEvent mouseEvent) {
+                int row = sessionTable.rowAtPoint(mouseEvent.getPoint());
+                int column = sessionTable.columnAtPoint(mouseEvent.getPoint());
 
-                if (row >= 0 && col >= 0) {
-                    String colName = sessionTable.getColumnName(col);
+                if (row >= 0 && column >= 0) {
+                    String columnName = sessionTable.getColumnName(column);
                     DeveloperLogItem<SdkProfilingSession> item = allItems.get(sessionTable.convertRowIndexToModel(row));
 
                     if (item.isLocal()) {
@@ -79,18 +86,18 @@ public class DeveloperProfilerSessionPanel extends AbstractDeveloperSessionPanel
                         File sessionDir = new File(vaultLogsDir, sessionFolderName);
 
                         if (sessionDir.exists()) {
-                            boolean isActionIcon = "View".equals(colName) || "Locate".equals(colName);
+                            boolean isActionIcon = "View".equals(columnName) || "Locate".equals(columnName);
 
-                            if ((isActionIcon && e.getClickCount() == 1) || (!isActionIcon && e.getClickCount() == 2)) {
-                                if ("Locate".equals(colName)) {
-                                    VirtualFile vFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(sessionDir);
-                                    if (vFile != null) {
+                            if ((isActionIcon && mouseEvent.getClickCount() == 1) || (!isActionIcon && mouseEvent.getClickCount() == 2)) {
+                                if ("Locate".equals(columnName)) {
+                                    VirtualFile virtualFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(sessionDir);
+                                    if (virtualFile != null) {
                                         ApplicationManager.getApplication().invokeLater(() -> {
                                             ToolWindow projectViewToolWindow = ToolWindowManager.getInstance(toolboxProject.getProject())
                                                     .getToolWindow(ToolWindowId.PROJECT_VIEW);
 
                                             if (projectViewToolWindow != null) {
-                                                Runnable selectFile = () -> ProjectView.getInstance(toolboxProject.getProject()).select(null, vFile, false);
+                                                Runnable selectFile = () -> ProjectView.getInstance(toolboxProject.getProject()).select(null, virtualFile, false);
 
                                                 if (!projectViewToolWindow.isVisible()) {
                                                     projectViewToolWindow.show(selectFile);
@@ -109,14 +116,19 @@ public class DeveloperProfilerSessionPanel extends AbstractDeveloperSessionPanel
                 }
             }
 
+            /**
+             * Shows a hand cursor while hovering over a View or Locate icon, and the default cursor elsewhere.
+             *
+             * @param mouseEvent The mouse move event on the session table.
+             */
             @Override
-            public void mouseMoved(MouseEvent e) {
-                int row = sessionTable.rowAtPoint(e.getPoint());
-                int col = sessionTable.columnAtPoint(e.getPoint());
-                if (row >= 0 && col >= 0) {
-                    String colName = sessionTable.getColumnName(col);
-                    if ("View".equals(colName) || "Locate".equals(colName)) {
-                        Object value = sessionTable.getValueAt(row, col);
+            public void mouseMoved(MouseEvent mouseEvent) {
+                int row = sessionTable.rowAtPoint(mouseEvent.getPoint());
+                int column = sessionTable.columnAtPoint(mouseEvent.getPoint());
+                if (row >= 0 && column >= 0) {
+                    String columnName = sessionTable.getColumnName(column);
+                    if ("View".equals(columnName) || "Locate".equals(columnName)) {
+                        Object value = sessionTable.getValueAt(row, column);
                         if (value != null) {
                             sessionTable.setCursor(new Cursor(Cursor.HAND_CURSOR));
                             return;
@@ -137,21 +149,21 @@ public class DeveloperProfilerSessionPanel extends AbstractDeveloperSessionPanel
     private void setupIconRenderer() {
         TableCellRenderer defaultIconRenderer = sessionTable.getDefaultRenderer(Icon.class);
 
-        TableCellRenderer clickableIconRenderer = (tbl, value, isSelected, hasFocus, row, column) -> {
-            Component c = defaultIconRenderer.getTableCellRendererComponent(tbl, value, isSelected, hasFocus, row, column);
-            if (c instanceof JComponent) {
-                String colName = sessionTable.getColumnName(column);
+        TableCellRenderer clickableIconRenderer = (table, value, isSelected, hasFocus, row, column) -> {
+            Component component = defaultIconRenderer.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+            if (component instanceof JComponent) {
+                String columnName = sessionTable.getColumnName(column);
                 if (value != null) {
-                    if ("View".equals(colName)) {
-                        ((JComponent) c).setToolTipText("Open in File Viewer");
-                    } else if ("Locate".equals(colName)) {
-                        ((JComponent) c).setToolTipText("Locate in Project Tree");
+                    if ("View".equals(columnName)) {
+                        ((JComponent) component).setToolTipText("Open in File Viewer");
+                    } else if ("Locate".equals(columnName)) {
+                        ((JComponent) component).setToolTipText("Locate in Project Tree");
                     }
                 } else {
-                    ((JComponent) c).setToolTipText(null);
+                    ((JComponent) component).setToolTipText(null);
                 }
             }
-            return c;
+            return component;
         };
 
         sessionTable.getColumnModel().getColumn(2).setCellRenderer(clickableIconRenderer);
@@ -159,15 +171,20 @@ public class DeveloperProfilerSessionPanel extends AbstractDeveloperSessionPanel
     }
 
     /**
-     * Gets the column names for the SDK Profiler session table.
+     * Returns the logs subdirectory that holds profiler logs.
      *
-     * @return An array of column names.
+     * @return {@code "profiler"}.
      */
     @Override
     protected String getLogTypeSubdir() {
         return "profiler";
     }
 
+    /**
+     * Gets the column names for the SDK Profiler session table.
+     *
+     * @return An array of column names.
+     */
     @Override
     protected String[] getColumnNames() {
         return new String[]{"Select", "Vault", "View", "Locate", "Name", "Label", "Status", "Description", "User ID", "User Name", "Created Date", "Expiration Date"};
@@ -210,95 +227,155 @@ public class DeveloperProfilerSessionPanel extends AbstractDeveloperSessionPanel
         DefaultActionGroup actionGroup = new DefaultActionGroup();
 
         actionGroup.add(new AnAction("Create Session", "Create a new profiling session", AllIcons.General.Add) {
+            /**
+             * Opens the dialog to create a new profiling session.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 createSession();
             }
 
+            /**
+             * Disables the action while a session in Vault is still in progress.
+             *
+             * @param actionEvent The action event whose presentation is updated.
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent actionEvent) {
                 boolean anyInProgress = allItems.stream()
                         .filter(DeveloperLogItem::isInVault)
                         .anyMatch(item -> "in_progress__sys".equalsIgnoreCase(item.getItem().getStatus()));
-                e.getPresentation().setEnabled(!anyInProgress);
+                actionEvent.getPresentation().setEnabled(!anyInProgress);
             }
         });
 
         actionGroup.add(new AnAction("End Session", "End selected active session(s)", AllIcons.Actions.Suspend) {
+            /**
+             * Ends the checked active session in Vault.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 endSelectedSessions();
             }
 
+            /**
+             * Enables the action only when exactly one session is checked and it is in progress in Vault.
+             *
+             * @param actionEvent The action event whose presentation is updated.
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent actionEvent) {
                 List<DeveloperLogItem<SdkProfilingSession>> selected = getSelectedItems();
-                e.getPresentation().setEnabled(selected.size() == 1 &&
+                actionEvent.getPresentation().setEnabled(selected.size() == 1 &&
                         selected.get(0).isInVault() &&
                         "in_progress__sys".equalsIgnoreCase(selected.get(0).getItem().getStatus()));
             }
         });
 
         actionGroup.add(new AnAction("Delete Session", "Delete selected inactive session(s) from Vault", AllIcons.Actions.GC) {
+            /**
+             * Deletes the checked sessions from Vault after confirmation.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 deleteSelectedVaultSessions();
             }
 
+            /**
+             * Enables the action only when every checked session is in Vault and is complete or failed.
+             *
+             * @param actionEvent The action event whose presentation is updated.
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent actionEvent) {
                 List<DeveloperLogItem<SdkProfilingSession>> selected = getSelectedItems();
                 boolean allSelectedAreDeletable = !selected.isEmpty() && selected.stream()
                         .allMatch(item -> item.isInVault() &&
                                 ("complete__sys".equalsIgnoreCase(item.getItem().getStatus()) ||
                                         "error__sys".equalsIgnoreCase(item.getItem().getStatus())));
-                e.getPresentation().setEnabled(allSelectedAreDeletable);
+                actionEvent.getPresentation().setEnabled(allSelectedAreDeletable);
             }
         });
 
         actionGroup.add(new AnAction("Download Log", "Download logs for selected completed session(s)", AllIcons.Actions.Download) {
+            /**
+             * Downloads the logs of the checked sessions that are not yet local.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 downloadSelectedLogs();
             }
 
+            /**
+             * Enables the action only when every checked session is complete in Vault and at least one is not yet downloaded.
+             *
+             * @param actionEvent The action event whose presentation is updated.
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent actionEvent) {
                 List<DeveloperLogItem<SdkProfilingSession>> selected = getSelectedItems();
                 boolean allSelectedAreComplete = !selected.isEmpty() && selected.stream()
                         .allMatch(item -> item.isInVault() && "complete__sys".equalsIgnoreCase(item.getItem().getStatus()));
                 boolean anyNotDownloaded = selected.stream().anyMatch(item -> !item.isLocal());
-                e.getPresentation().setEnabled(allSelectedAreComplete && anyNotDownloaded);
+                actionEvent.getPresentation().setEnabled(allSelectedAreComplete && anyNotDownloaded);
             }
         });
 
         actionGroup.addSeparator();
 
         actionGroup.add(new AnAction("Analyze Logs", "Analyze selected downloaded logs", AllIcons.Actions.IntentionBulb) {
+            /**
+             * Opens the profiler analysis for the checked, downloaded sessions.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 analyzeSelectedLogs();
             }
 
+            /**
+             * Enables the action only when every checked session has been downloaded.
+             *
+             * @param actionEvent The action event whose presentation is updated.
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent actionEvent) {
                 List<DeveloperLogItem<SdkProfilingSession>> selected = getSelectedItems();
                 boolean allLocal = selected.stream().allMatch(DeveloperLogItem::isLocal);
-                e.getPresentation().setEnabled(!selected.isEmpty() && allLocal);
+                actionEvent.getPresentation().setEnabled(!selected.isEmpty() && allLocal);
             }
         });
 
         actionGroup.add(new AnAction("Clear Local Files", "Delete selected session files from local drive", AllIcons.Actions.Cancel) {
+            /**
+             * Deletes the downloaded files of the checked sessions after confirmation.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 deleteSelectedLocalSessions();
             }
 
+            /**
+             * Enables the action only when at least one checked session has been downloaded.
+             *
+             * @param actionEvent The action event whose presentation is updated.
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent actionEvent) {
                 List<DeveloperLogItem<SdkProfilingSession>> selected = getSelectedItems();
                 boolean anyLocal = selected.stream().anyMatch(DeveloperLogItem::isLocal);
-                e.getPresentation().setEnabled(!selected.isEmpty() && anyLocal);
+                actionEvent.getPresentation().setEnabled(!selected.isEmpty() && anyLocal);
             }
         });
 
@@ -309,8 +386,13 @@ public class DeveloperProfilerSessionPanel extends AbstractDeveloperSessionPanel
         actionGroup.addSeparator();
 
         actionGroup.add(new AnAction("Refresh", "Refresh list", AllIcons.Actions.Refresh) {
+            /**
+             * Reloads the list of profiling sessions.
+             *
+             * @param actionEvent The action event.
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent actionEvent) {
                 loadData();
             }
         });
@@ -319,91 +401,120 @@ public class DeveloperProfilerSessionPanel extends AbstractDeveloperSessionPanel
     }
 
     /**
-     * Loads the data to be displayed in the panel.
+     * Names this panel in dialog titles.
+     *
+     * @return "SDK Profiler"
+     */
+    @Override
+    protected String getFeatureName() {
+        return "SDK Profiler";
+    }
+
+    /**
+     * The text shown when the table has no sessions.
+     *
+     * @return the empty table text, pointing to the create button
+     */
+    @Override
+    protected String getEmptyTableText() {
+        return "No profiler sessions. Click + to create one";
+    }
+
+    /**
+     * Loads the downloaded sessions from disk and, when the selected Vault is the connected one, the sessions
+     * in Vault, then shows them newest first. Runs in the background; a newer load replaces this one's results,
+     * and a load that fails, is canceled or hits an expired Vault session leaves the rows already shown.
      */
     @Override
     public void loadData() {
         if (!toolboxProject.prepareRequest()) return;
 
-        new Thread(() -> {
-            try {
-                Map<String, DeveloperLogItem<SdkProfilingSession>> itemMap = new HashMap<>();
-                List<String> userIds = new ArrayList<>();
+        int generation = startLoad();
+        String selectedVaultId = getSelectedVaultId();
+        boolean onConnectedVault = isOnConnectedVault();
+        List<DeveloperLogItem<SdkProfilingSession>> newItems = new ArrayList<>();
+        Map<String, String> newUserNames = new HashMap<>();
+        boolean[] vaultListFailed = {false};
+        boolean[] loadCompleted = {false};
 
-                File vaultLogsDir = new File(toolboxProject.getLogsDirectory(), "/profiler/" + getSelectedVaultId());
-                if (vaultLogsDir.exists()) {
-                    File[] sessionDirs = vaultLogsDir.listFiles(File::isDirectory);
-                    if (sessionDirs != null) {
-                        ObjectMapper mapper = new ObjectMapper();
-                        for (File sessionDir : sessionDirs) {
-                            File[] jsonFiles = sessionDir.listFiles((dir, name) -> name.endsWith(".json"));
-                            if (jsonFiles != null && jsonFiles.length > 0) {
-                                try {
-                                    SdkProfilingSession session = mapper.readValue(jsonFiles[0], SdkProfilingSession.class);
-                                    itemMap.put(session.getId(), new DeveloperLogItem<>(session, false, true));
-                                    if (session.getUserId() != null) userIds.add(session.getUserId().toString());
-                                } catch (Exception ex) {
-                                    logger.error("Error reading JSON file in: " + sessionDir.getName(), ex);
-                                }
+        runInBackground("Loading profiler sessions", indicator -> {
+            Map<String, DeveloperLogItem<SdkProfilingSession>> itemMap = new HashMap<>();
+            List<String> userIds = new ArrayList<>();
+
+            File vaultLogsDir = new File(toolboxProject.getLogsDirectory(), "/profiler/" + selectedVaultId);
+            if (vaultLogsDir.exists()) {
+                File[] sessionDirs = vaultLogsDir.listFiles(File::isDirectory);
+                if (sessionDirs != null) {
+                    ObjectMapper mapper = new ObjectMapper();
+                    for (File sessionDir : sessionDirs) {
+                        File[] jsonFiles = sessionDir.listFiles((dir, name) -> name.endsWith(".json"));
+                        if (jsonFiles != null && jsonFiles.length > 0) {
+                            try {
+                                SdkProfilingSession session = mapper.readValue(jsonFiles[0], SdkProfilingSession.class);
+                                itemMap.put(session.getId(), new DeveloperLogItem<>(session, false, true));
+                                if (session.getUserId() != null) userIds.add(session.getUserId().toString());
+                            } catch (Exception readFailure) {
+                                logger.error("Error reading JSON file in: " + sessionDir.getName(), readFailure);
                             }
                         }
                     }
                 }
+            }
 
-                if (isOnConnectedVault()) {
-                    SdkProfilingSessionBulkResponse response = toolboxProject.getVaultClient()
-                            .newRequest(LogRequest.class)
-                            .retrieveAllProfilingSessions();
+            if (onConnectedVault) {
+                indicator.checkCanceled();
+                SdkProfilingSessionBulkResponse response = toolboxProject.getVaultClient()
+                        .newRequest(LogRequest.class)
+                        .retrieveAllProfilingSessions();
 
-                    if (toolboxProject.handleSessionExpiration(response)) {
-                        return;
-                    }
-
-                    if (response != null && !response.isFailure()) {
-                        for (SdkProfilingSession vSession : response.getData()) {
-                            boolean wasLocal = itemMap.containsKey(vSession.getId());
-                            itemMap.put(vSession.getId(), new DeveloperLogItem<>(vSession, true, wasLocal));
-                            if (vSession.getUserId() != null) userIds.add(vSession.getUserId().toString());
-                        }
-                    }
+                if (toolboxProject.handleSessionExpiration(response)) {
+                    return;
                 }
 
-                Map<String, String> newUserNames = resolveUserNames(userIds);
-
-                List<DeveloperLogItem<SdkProfilingSession>> newItems = new ArrayList<>(itemMap.values());
-                newItems.sort((a, b) -> {
-                    String dateA = a.getItem().getCreatedDate();
-                    String dateB = b.getItem().getCreatedDate();
-                    if (dateA == null && dateB == null) return 0;
-                    if (dateA == null) return 1;
-                    if (dateB == null) return -1;
-                    return dateB.compareTo(dateA);
-                });
-
-                SwingUtilities.invokeLater(() -> {
-                    allItems.clear();
-                    allItems.addAll(newItems);
-                    userNames.clear();
-                    userNames.putAll(newUserNames);
-                    filterAndUpdateTable();
-
-                });
-
-            } catch (Exception e) {
-                logger.error("Error loading SDK Profiler sessions", e);
-                SwingUtilities.invokeLater(() -> {
-                    filterAndUpdateTable();
-
-                    JOptionPane.showMessageDialog(this, "An error occurred while loading sessions.", "Error", JOptionPane.ERROR_MESSAGE);
-                });
+                if (response != null && !response.isFailure() && response.getData() != null) {
+                    for (SdkProfilingSession vaultSession : response.getData()) {
+                        boolean wasLocal = itemMap.containsKey(vaultSession.getId());
+                        itemMap.put(vaultSession.getId(), new DeveloperLogItem<>(vaultSession, true, wasLocal));
+                        if (vaultSession.getUserId() != null) userIds.add(vaultSession.getUserId().toString());
+                    }
+                } else {
+                    vaultListFailed[0] = true;
+                }
             }
-        }).start();
+
+            indicator.checkCanceled();
+            newUserNames.putAll(resolveUserNames(userIds));
+
+            newItems.addAll(itemMap.values());
+            newItems.sort((first, second) -> {
+                String firstDate = first.getItem().getCreatedDate();
+                String secondDate = second.getItem().getCreatedDate();
+                if (firstDate == null && secondDate == null) return 0;
+                if (firstDate == null) return 1;
+                if (secondDate == null) return -1;
+                return secondDate.compareTo(firstDate);
+            });
+            loadCompleted[0] = true;
+        }, () -> {
+            if (!loadCompleted[0] || !isCurrentLoad(generation)) {
+                return;
+            }
+            allItems.clear();
+            allItems.addAll(newItems);
+            userNames.clear();
+            userNames.putAll(newUserNames);
+            filterAndUpdateTable();
+            if (vaultListFailed[0]) {
+                showStatus("Vault didn't return its profiler sessions. Showing downloaded sessions only", false);
+            }
+        });
     }
 
     /**
      * Resolves Vault user IDs to usernames by querying the Vault user table.
      *
      * @param userIds List of user IDs to resolve.
+     * @return The usernames keyed by user ID; empty when no IDs were given or the query failed.
      */
     private Map<String, String> resolveUserNames(List<String> userIds) {
         Map<String, String> resolved = new HashMap<>();
@@ -442,13 +553,13 @@ public class DeveloperProfilerSessionPanel extends AbstractDeveloperSessionPanel
     }
 
     /**
-     * Opens the dialog to create a new SDK Profiler session.
-     * Enforces limits on concurrent and total sessions.
+     * Opens the dialog to create a new SDK Profiler session, then creates it in the background.
+     * Enforces Vault's limits of 10 sessions and one active session.
      */
     private void createSession() {
         long vaultCount = allItems.stream().filter(DeveloperLogItem::isInVault).count();
         if (vaultCount >= 10) {
-            JOptionPane.showMessageDialog(this, "Cannot create new session. Maximum limit of 10 sessions reached. Please delete old logs.", "Limit Reached", JOptionPane.WARNING_MESSAGE);
+            showWarning("Vault allows up to 10 profiler sessions. Delete a session from Vault, then try again.");
             return;
         }
 
@@ -457,114 +568,91 @@ public class DeveloperProfilerSessionPanel extends AbstractDeveloperSessionPanel
                 .anyMatch(item -> "in_progress__sys".equalsIgnoreCase(item.getItem().getStatus()));
 
         if (activeExists) {
-            JOptionPane.showMessageDialog(this, "Cannot create new session. An active session already exists.", "Active Session Exists", JOptionPane.WARNING_MESSAGE);
+            showWarning("A profiler session is already active. End it before creating a new one.");
             return;
         }
 
         CreateProfilerSessionDialog dialog = new CreateProfilerSessionDialog(toolboxProject);
-        if (dialog.showAndGet()) {
-            new Thread(() -> {
-                try {
-                    LogRequest request = toolboxProject.getVaultClient().newRequest(LogRequest.class);
-                    if (dialog.getUserId() != null) {
-                        request.setUserId(dialog.getUserId());
-                    }
-                    if (dialog.getDescription() != null && !dialog.getDescription().isEmpty()) {
-                        request.setDescription(dialog.getDescription());
-                    }
-
-                    SdkProfilingSessionCreateResponse response = request.createProfilingSession(dialog.getLabel());
-
-                    if (response != null && !response.isFailure()) {
-                        SwingUtilities.invokeLater(() -> {
-                            JOptionPane.showMessageDialog(this, "Session created successfully.", "Success", JOptionPane.INFORMATION_MESSAGE);
-                            loadData();
-                        });
-                    } else {
-                        String errorMessage = response != null ? response.getResponseMessage() : "Unknown error";
-                        SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(this, "Failed to create session: " + errorMessage, "Error", JOptionPane.ERROR_MESSAGE));
-                    }
-                } catch (Exception e) {
-                    logger.error("Error creating SDK Profiler session", e);
-                    SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(this, "An error occurred while creating session.", "Error", JOptionPane.ERROR_MESSAGE));
-                }
-            }).start();
+        if (!dialog.showAndGet()) {
+            return;
         }
-    }
-
-    /**
-     * Explicitly ends the selected active profiling sessions in Vault.
-     */
-    private void endSelectedSessions() {
-        List<DeveloperLogItem<SdkProfilingSession>> selectedSessions = getSelectedItems();
-        if (selectedSessions.isEmpty()) return;
-
-        new Thread(() -> {
-            for (DeveloperLogItem<SdkProfilingSession> item : selectedSessions) {
-                if (item.isInVault()) {
-                    try {
-                        VaultResponse response = toolboxProject.getVaultClient()
-                                .newRequest(LogRequest.class)
-                                .endProfilingSession(item.getItem().getName());
-
-                        if (response == null || response.isFailure()) {
-                            String errorMessage = response != null ? response.getResponseMessage() : "Unknown error";
-                            SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(this, "Failed to end session " + item.getItem().getName() + ": " + errorMessage, "Error", JOptionPane.ERROR_MESSAGE));
-                        }
-                    } catch (Exception e) {
-                        logger.error("Error ending SDK Profiler session " + item.getItem().getName(), e);
-                        SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(this, "An error occurred while ending session " + item.getItem().getName(), "Error", JOptionPane.ERROR_MESSAGE));
-                    }
-                }
+        String label = dialog.getLabel();
+        String userId = dialog.getUserId();
+        String description = dialog.getDescription();
+        String[] failureMessage = {null};
+        boolean[] sessionExpired = {false};
+        runInBackground("Creating profiler session", indicator -> {
+            LogRequest request = toolboxProject.getVaultClient().newRequest(LogRequest.class);
+            if (userId != null) {
+                request.setUserId(userId);
             }
-            SwingUtilities.invokeLater(() -> {
-                JOptionPane.showMessageDialog(this, "Selected sessions processed.", "Info", JOptionPane.INFORMATION_MESSAGE);
-                loadData();
-            });
-        }).start();
-    }
-
-    /**
-     * Deletes the selected inactive profiling sessions from the remote Vault instance.
-     */
-    private void deleteSelectedVaultSessions() {
-        List<DeveloperLogItem<SdkProfilingSession>> selectedSessions = getSelectedItems();
-        if (selectedSessions.isEmpty()) return;
-
-        int confirm = JOptionPane.showConfirmDialog(this, "Are you sure you want to delete the selected session(s) from Vault?", "Confirm Delete", JOptionPane.YES_NO_OPTION);
-        if (confirm != JOptionPane.YES_OPTION) return;
-
-        new Thread(() -> {
-            if (toolboxProject.isProductionVault()) {
-                SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(this, "This tool cannot be run in a Production domain.", "Error", JOptionPane.ERROR_MESSAGE));
+            if (description != null && !description.isEmpty()) {
+                request.setDescription(description);
+            }
+            SdkProfilingSessionCreateResponse response = request.createProfilingSession(label);
+            if (toolboxProject.handleSessionExpiration(response)) {
+                sessionExpired[0] = true;
+            } else if (response == null || response.isFailure()) {
+                String reason = response != null ? response.getResponseMessage() : null;
+                failureMessage[0] = reason != null && !reason.isBlank() ? reason : "Vault returned no details";
+            }
+        }, () -> {
+            if (sessionExpired[0]) {
                 return;
             }
-            for (DeveloperLogItem<SdkProfilingSession> item : selectedSessions) {
-                if (item.isInVault()) {
-                    try {
-                        VaultResponse response = toolboxProject.getVaultClient()
-                                .newRequest(LogRequest.class)
-                                .deleteProfilingSession(item.getItem().getName());
-
-                        if (toolboxProject.handleSessionExpiration(response)) {
-                            break;
-                        }
-
-                        if (response == null || response.isFailure()) {
-                            String errorMessage = response != null ? response.getResponseMessage() : "Unknown error";
-                            SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(this, "Failed to delete session " + item.getItem().getName() + ": " + errorMessage, "Error", JOptionPane.ERROR_MESSAGE));
-                        }
-                    } catch (Exception e) {
-                        logger.error("Error deleting SDK Profiler session " + item.getItem().getName(), e);
-                        SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(this, "An error occurred while deleting session " + item.getItem().getName(), "Error", JOptionPane.ERROR_MESSAGE));
-                    }
-                }
+            if (failureMessage[0] != null) {
+                showError("Couldn't create the profiler session: " + failureMessage[0]);
+                return;
             }
-            SwingUtilities.invokeLater(() -> {
-                JOptionPane.showMessageDialog(this, "Selected sessions deleted from Vault.", "Info", JOptionPane.INFORMATION_MESSAGE);
-                loadData();
-            });
-        }).start();
+            showStatus("Profiler session " + label + " created", true);
+            loadData();
+        });
+    }
+
+    /**
+     * Ends the selected active profiling sessions in Vault and reports the result for the whole selection.
+     */
+    private void endSelectedSessions() {
+        List<SdkProfilingSession> sessionsInVault = selectedSessionsInVault();
+        runOnEach(sessionsInVault, SdkProfilingSession::getName,
+                session -> toolboxProject.getVaultClient().newRequest(LogRequest.class).endProfilingSession(session.getName()),
+                "Ending sessions", "session", "end", "ended");
+    }
+
+    /**
+     * Deletes the selected profiling sessions from Vault after the user confirms, and reports the result for
+     * the whole selection. Not allowed on a Production Vault.
+     */
+    private void deleteSelectedVaultSessions() {
+        List<SdkProfilingSession> sessionsInVault = selectedSessionsInVault();
+        if (sessionsInVault.isEmpty()) return;
+
+        if (toolboxProject.isProductionVault()) {
+            showError("Profiler sessions can't be deleted from a Production Vault.");
+            return;
+        }
+        if (!confirm("Delete Sessions from Vault",
+                "Delete " + countOf(sessionsInVault.size(), "session") + " from Vault? Downloaded files are kept.", "Delete")) {
+            return;
+        }
+        runOnEach(sessionsInVault, SdkProfilingSession::getName,
+                session -> toolboxProject.getVaultClient().newRequest(LogRequest.class).deleteProfilingSession(session.getName()),
+                "Deleting sessions", "session", "delete", "deleted from Vault");
+    }
+
+    /**
+     * Collects the selected sessions that exist in Vault, the only ones Vault actions can apply to.
+     *
+     * @return the selected sessions in Vault
+     */
+    private List<SdkProfilingSession> selectedSessionsInVault() {
+        List<SdkProfilingSession> sessionsInVault = new ArrayList<>();
+        for (DeveloperLogItem<SdkProfilingSession> item : getSelectedItems()) {
+            if (item.isInVault()) {
+                sessionsInVault.add(item.getItem());
+            }
+        }
+        return sessionsInVault;
     }
 
     /**
@@ -583,10 +671,8 @@ public class DeveloperProfilerSessionPanel extends AbstractDeveloperSessionPanel
         if (toDownload.isEmpty()) return;
 
         DownloadProfilerLogTask task = new DownloadProfilerLogTask(toolboxProject.getProject(), toDownload, () -> {
-            SwingUtilities.invokeLater(() -> {
-                JOptionPane.showMessageDialog(this, "Successfully downloaded " + toDownload.size() + " log(s).", "Download Complete", JOptionPane.INFORMATION_MESSAGE);
-                loadData();
-            });
+            showStatus(countOf(toDownload.size(), "log") + " downloaded", true);
+            loadData();
         });
         task.queue();
     }
@@ -620,33 +706,39 @@ public class DeveloperProfilerSessionPanel extends AbstractDeveloperSessionPanel
             SdkProfilerAnalysisDialog dialog = new SdkProfilerAnalysisDialog(toolboxProject.getProject(), sessionFiles);
             dialog.show();
         } else {
-            Messages.showWarningDialog(toolboxProject.getProject(), "No CSV files found to analyze.", "Analysis Error");
+            showWarning("The selected sessions have no downloaded profiler CSV to analyze. Download them first.");
         }
     }
 
     /**
-     * Deletes the local log directories for the selected profiling sessions.
+     * Deletes the downloaded files of the selected profiling sessions after the user confirms, then reports
+     * how many were deleted, or which ones couldn't be.
      */
     private void deleteSelectedLocalSessions() {
-        List<DeveloperLogItem<SdkProfilingSession>> selectedSessions = getSelectedItems();
-        if (selectedSessions.isEmpty()) return;
+        List<DeveloperLogItem<SdkProfilingSession>> localSessions = new ArrayList<>();
+        for (DeveloperLogItem<SdkProfilingSession> item : getSelectedItems()) {
+            if (item.isLocal()) {
+                localSessions.add(item);
+            }
+        }
+        if (localSessions.isEmpty()) return;
 
-        int confirm = JOptionPane.showConfirmDialog(this, "Are you sure you want to delete local files for the selected session(s)?", "Confirm Local Delete", JOptionPane.YES_NO_OPTION);
-        if (confirm != JOptionPane.YES_OPTION) return;
+        if (!confirm("Delete Downloaded Files",
+                "Delete the downloaded files of " + countOf(localSessions.size(), "session") + "? Sessions in Vault are kept.", "Delete")) {
+            return;
+        }
 
         File vaultLogsDir = new File(toolboxProject.getLogsDirectory(), "/profiler/" + getSelectedVaultId());
-
-        for (DeveloperLogItem<SdkProfilingSession> item : selectedSessions) {
-            if (item.isLocal()) {
-                String sessionFolderName = item.getItem().getName() + "." + item.getItem().getId();
-                File sessionDir = new File(vaultLogsDir, sessionFolderName);
-
-                if (sessionDir.exists()) {
-                    try {
-                        FileUtils.deleteDirectory(sessionDir);
-                    } catch (IOException e) {
-                        logger.error("Failed to delete profiler log directory: " + sessionDir.getName(), e);
-                    }
+        List<String> failures = new ArrayList<>();
+        for (DeveloperLogItem<SdkProfilingSession> item : localSessions) {
+            String sessionFolderName = item.getItem().getName() + "." + item.getItem().getId();
+            File sessionDir = new File(vaultLogsDir, sessionFolderName);
+            if (sessionDir.exists()) {
+                try {
+                    FileUtils.deleteDirectory(sessionDir);
+                } catch (IOException deleteFailure) {
+                    logger.error("Failed to delete profiler log directory: " + sessionDir.getName(), deleteFailure);
+                    failures.add(item.getItem().getName() + ": " + FailureText.of(deleteFailure));
                 }
             }
         }
@@ -659,7 +751,12 @@ public class DeveloperProfilerSessionPanel extends AbstractDeveloperSessionPanel
         });
         toolboxProject.refresh();
 
-        JOptionPane.showMessageDialog(this, "Selected local files deleted.", "Info", JOptionPane.INFORMATION_MESSAGE);
+        if (failures.isEmpty()) {
+            showStatus("Downloaded files of " + countOf(localSessions.size(), "session") + " deleted", true);
+        } else {
+            showError("Couldn't delete the downloaded files of " + failures.size() + " of "
+                    + countOf(localSessions.size(), "session") + ":\n" + String.join("\n", failures));
+        }
         loadData();
     }
 }

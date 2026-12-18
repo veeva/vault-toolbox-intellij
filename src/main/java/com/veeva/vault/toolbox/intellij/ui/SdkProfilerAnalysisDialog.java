@@ -57,6 +57,10 @@ public class SdkProfilerAnalysisDialog extends DialogWrapper {
 	private final Set<String> allExecutionIds = new TreeSet<>();
 	private final Set<String> selectedExecutionIds = new HashSet<>();
 
+	/**
+	 * One profiler metric shown as a bar chart tab: its title, the CSV column it sums, its
+	 * y-axis label, and the dataset and chart built for it.
+	 */
 	private static class MetricDef {
 		String title;
 		String csvKey;
@@ -65,6 +69,13 @@ public class SdkProfilerAnalysisDialog extends DialogWrapper {
 		JFreeChart chart;
 		boolean hasData;
 
+		/**
+		 * Defines a metric with an empty dataset; the chart is created later with the tabs.
+		 *
+		 * @param title      the tab title
+		 * @param csvKey     the CSV column whose values are summed
+		 * @param yAxisLabel the label of the chart's value axis
+		 */
 		MetricDef(String title, String csvKey, String yAxisLabel) {
 			this.title = title;
 			this.csvKey = csvKey;
@@ -108,8 +119,8 @@ public class SdkProfilerAnalysisDialog extends DialogWrapper {
 			List<Map<String, String>> rows = new ArrayList<>();
 			File file = entry.getValue();
 
-			try (BufferedReader br = new BufferedReader(new FileReader(file))) {
-				String headerLine = br.readLine();
+			try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+				String headerLine = reader.readLine();
 				if (headerLine != null) {
 					String[] headers = headerLine.split(",");
 					for (int i = 0; i < headers.length; i++) {
@@ -117,18 +128,18 @@ public class SdkProfilerAnalysisDialog extends DialogWrapper {
 					}
 
 					String line;
-					while ((line = br.readLine()) != null) {
+					while ((line = reader.readLine()) != null) {
 						String[] values = line.split(",(?=([^\"]*\"[^\"]*\")*[^\"]*$)", -1);
 						Map<String, String> row = new HashMap<>();
 						for (int i = 0; i < headers.length; i++) {
-							String val = i < values.length ? values[i].replace("\"", "").trim() : "";
-							row.put(headers[i], val);
+							String value = i < values.length ? values[i].replace("\"", "").trim() : "";
+							row.put(headers[i], value);
 						}
 						rows.add(row);
 
-						String execId = row.get("execution_id");
-						if (execId != null && !execId.isEmpty()) {
-							allExecutionIds.add(execId);
+						String executionId = row.get("execution_id");
+						if (executionId != null && !executionId.isEmpty()) {
+							allExecutionIds.add(executionId);
 						}
 					}
 				}
@@ -140,17 +151,17 @@ public class SdkProfilerAnalysisDialog extends DialogWrapper {
 	/**
 	 * Attempts to parse a timestamp string into a LocalDateTime object.
 	 *
-	 * @param tsStr The timestamp string from the CSV.
+	 * @param timestampText The timestamp string from the CSV.
 	 * @return The parsed LocalDateTime, or null if parsing fails.
 	 */
-	private LocalDateTime parseTimestamp(String tsStr) {
-		if (tsStr == null || tsStr.isEmpty()) return null;
+	private LocalDateTime parseTimestamp(String timestampText) {
+		if (timestampText == null || timestampText.isEmpty()) return null;
 		try {
-			return LocalDateTime.parse(tsStr, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss,SSS"));
-		} catch (Exception e1) {
+			return LocalDateTime.parse(timestampText, DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss,SSS"));
+		} catch (Exception profilerFormatFailure) {
 			try {
-				return ZonedDateTime.parse(tsStr).toLocalDateTime();
-			} catch (Exception e2) {
+				return ZonedDateTime.parse(timestampText).toLocalDateTime();
+			} catch (Exception isoFormatFailure) {
 				return null;
 			}
 		}
@@ -165,10 +176,10 @@ public class SdkProfilerAnalysisDialog extends DialogWrapper {
 
 		for (List<Map<String, String>> rows : parsedSessionData.values()) {
 			for (Map<String, String> row : rows) {
-				LocalDateTime ts = parseTimestamp(row.get("timestamp"));
-				if (ts != null) {
-					if (ts.isBefore(min)) min = ts;
-					if (ts.isAfter(max)) max = ts;
+				LocalDateTime timestamp = parseTimestamp(row.get("timestamp"));
+				if (timestamp != null) {
+					if (timestamp.isBefore(min)) min = timestamp;
+					if (timestamp.isAfter(max)) max = timestamp;
 				}
 			}
 		}
@@ -187,6 +198,12 @@ public class SdkProfilerAnalysisDialog extends DialogWrapper {
 		}
 	}
 
+	/**
+	 * Builds the dialog body with the filter panel above the metric chart tabs, and fills the
+	 * charts for the initial filters.
+	 *
+	 * @return the main panel
+	 */
 	@Override
 	protected @Nullable JComponent createCenterPanel() {
 		JPanel mainPanel = new JPanel(new BorderLayout(JBUI.scale(10), JBUI.scale(10)));
@@ -213,36 +230,36 @@ public class SdkProfilerAnalysisDialog extends DialogWrapper {
 				JBUI.Borders.empty(10)
 		));
 
-		GridBagConstraints gbc = new GridBagConstraints();
-		gbc.anchor = GridBagConstraints.WEST;
-		gbc.insets = JBUI.insets(5, 5, 5, 10);
+		GridBagConstraints constraints = new GridBagConstraints();
+		constraints.anchor = GridBagConstraints.WEST;
+		constraints.insets = JBUI.insets(5, 5, 5, 10);
 
-		gbc.gridy = 0; gbc.gridx = 0;
-		gbc.weightx = 0.0;
-		filterPanel.add(new JBLabel("Start Time:"), gbc);
+		constraints.gridy = 0; constraints.gridx = 0;
+		constraints.weightx = 0.0;
+		filterPanel.add(new JBLabel("Start Time:"), constraints);
 
-		gbc.gridx = 1;
+		constraints.gridx = 1;
 		startDatePicker = new DateTimePickerControl(minDateTime, maxDateTime);
 		if (minDateTime != null) startDatePicker.setDateTime(minDateTime);
-		filterPanel.add(startDatePicker, gbc);
+		filterPanel.add(startDatePicker, constraints);
 
-		gbc.gridx = 2;
-		filterPanel.add(new JBLabel("End Time:"), gbc);
+		constraints.gridx = 2;
+		filterPanel.add(new JBLabel("End Time:"), constraints);
 
-		gbc.gridx = 3;
-		gbc.gridwidth = 2;
+		constraints.gridx = 3;
+		constraints.gridwidth = 2;
 		endDatePicker = new DateTimePickerControl(minDateTime, maxDateTime);
 		if (maxDateTime != null) endDatePicker.setDateTime(maxDateTime);
-		filterPanel.add(endDatePicker, gbc);
+		filterPanel.add(endDatePicker, constraints);
 
-		gbc.gridy = 1; gbc.gridx = 0;
-		gbc.gridwidth = 1;
-		gbc.weightx = 0.0;
-		filterPanel.add(new JBLabel("Username:"), gbc);
+		constraints.gridy = 1; constraints.gridx = 0;
+		constraints.gridwidth = 1;
+		constraints.weightx = 0.0;
+		filterPanel.add(new JBLabel("Username:"), constraints);
 
-		gbc.gridx = 1;
-		gbc.weightx = 0.3;
-		gbc.fill = GridBagConstraints.HORIZONTAL;
+		constraints.gridx = 1;
+		constraints.weightx = 0.3;
+		constraints.fill = GridBagConstraints.HORIZONTAL;
 		usernameDropdown = new ComboBox<>();
 		usernameDropdown.setEditable(true);
 		populateUsernames();
@@ -250,26 +267,27 @@ public class SdkProfilerAnalysisDialog extends DialogWrapper {
 		Component editorComponent = usernameDropdown.getEditor().getEditorComponent();
 		if (editorComponent instanceof JTextField) {
 			((JTextField) editorComponent).getDocument().addDocumentListener(new DocumentAdapter() {
+				/** Refreshes the charts as the username filter is typed. */
 				@Override
-				protected void textChanged(DocumentEvent e) { updateChartData(); }
+				protected void textChanged(DocumentEvent event) { updateChartData(); }
 			});
 		}
-		usernameDropdown.addItemListener(e -> {
-			if (e.getStateChange() == java.awt.event.ItemEvent.SELECTED) {
+		usernameDropdown.addItemListener(event -> {
+			if (event.getStateChange() == java.awt.event.ItemEvent.SELECTED) {
 				updateChartData();
 			}
 		});
-		filterPanel.add(usernameDropdown, gbc);
+		filterPanel.add(usernameDropdown, constraints);
 
-		gbc.gridx = 2;
-		gbc.weightx = 0.0;
-		gbc.fill = GridBagConstraints.NONE;
-		filterPanel.add(new JBLabel("Execution IDs:"), gbc);
+		constraints.gridx = 2;
+		constraints.weightx = 0.0;
+		constraints.fill = GridBagConstraints.NONE;
+		filterPanel.add(new JBLabel("Execution IDs:"), constraints);
 
-		gbc.gridx = 3;
+		constraints.gridx = 3;
 		executionIdButton = new JButton("Execution Ids (" + selectedExecutionIds.size() + ")");
-		executionIdButton.addActionListener(e -> showExecutionIdPopup(executionIdButton));
-		filterPanel.add(executionIdButton, gbc);
+		executionIdButton.addActionListener(event -> showExecutionIdPopup(executionIdButton));
+		filterPanel.add(executionIdButton, constraints);
 
 		startDatePicker.addChangeListener(this::updateChartData);
 		endDatePicker.addChangeListener(this::updateChartData);
@@ -432,10 +450,10 @@ public class SdkProfilerAnalysisDialog extends DialogWrapper {
 			boolean sessionHasAnyMatch = false;
 
 			for (Map<String, String> row : rows) {
-				LocalDateTime rowTs = parseTimestamp(row.get("timestamp"));
-				if (rowTs != null) {
-					if (startFilter != null && rowTs.isBefore(startFilter)) continue;
-					if (endFilter != null && rowTs.isAfter(endFilter)) continue;
+				LocalDateTime rowTimestamp = parseTimestamp(row.get("timestamp"));
+				if (rowTimestamp != null) {
+					if (startFilter != null && rowTimestamp.isBefore(startFilter)) continue;
+					if (endFilter != null && rowTimestamp.isAfter(endFilter)) continue;
 				}
 
 				String rowUser = row.get("user_name");
@@ -446,8 +464,8 @@ public class SdkProfilerAnalysisDialog extends DialogWrapper {
 				}
 
 				if (!allExecutionIds.isEmpty()) {
-					String rowExecId = row.get("execution_id");
-					if (rowExecId != null && !selectedExecutionIds.contains(rowExecId)) {
+					String rowExecutionId = row.get("execution_id");
+					if (rowExecutionId != null && !selectedExecutionIds.contains(rowExecutionId)) {
 						continue;
 					}
 				}
@@ -455,10 +473,10 @@ public class SdkProfilerAnalysisDialog extends DialogWrapper {
 				sessionHasAnyMatch = true;
 
 				for (int i = 0; i < metrics.size(); i++) {
-					String val = row.get(metrics.get(i).csvKey);
-					if (val != null && !val.trim().isEmpty()) {
+					String value = row.get(metrics.get(i).csvKey);
+					if (value != null && !value.trim().isEmpty()) {
 						metrics.get(i).hasData = true;
-						metricSums[i] += parseLong(val);
+						metricSums[i] += parseLong(value);
 					}
 				}
 			}
@@ -493,11 +511,16 @@ public class SdkProfilerAnalysisDialog extends DialogWrapper {
 		if (value == null || value.isEmpty()) return 0;
 		try {
 			return (long) Double.parseDouble(value);
-		} catch (NumberFormatException e) {
+		} catch (NumberFormatException notANumber) {
 			return 0;
 		}
 	}
 
+	/**
+	 * Shows only the Cancel button, which closes the dialog.
+	 *
+	 * @return the dialog actions
+	 */
 	@Override
 	protected Action[] createActions() {
 		return new Action[]{getCancelAction()};

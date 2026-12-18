@@ -34,8 +34,8 @@ public class UnlinkProjectTask extends ToolboxTask {
 				ApplicationManager.getApplication().invokeLater(toolboxProject::unlinkProject);
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 }

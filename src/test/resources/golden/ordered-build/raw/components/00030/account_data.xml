@@ -1,0 +1,13 @@
+<stepheader>
+  <label>Account Data</label>
+  <steprequired>false</steprequired>
+  <checksum>295ad24cfc6bffab11ba3041a9c6da9c</checksum>
+  <datastepheader>
+    <object>account__v</object>
+    <idparam>external_id__c</idparam>
+    <datatype>object</datatype>
+    <action>upsert</action>
+    <recordmigrationmode>false</recordmigrationmode>
+    <recordcount>2</recordcount>
+  </datastepheader>
+</stepheader>

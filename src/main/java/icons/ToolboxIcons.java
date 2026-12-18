@@ -4,10 +4,19 @@ import com.intellij.openapi.util.IconLoader;
 
 import javax.swing.*;
 
+/**
+ * Icons used across the Vault Toolbox plugin, loaded from {@code /images/icons}. A {@code _dark} variant next to an
+ * icon is picked up automatically for dark themes. The constants after {@link #Api} are aliases that name an icon by
+ * what it stands for in the plugin.
+ */
 public interface ToolboxIcons {
     Icon Globe = IconLoader.getIcon("/images/icons/globe.svg", ToolboxIcons.class);
     Icon Atom = IconLoader.getIcon("/images/icons/atom.svg", ToolboxIcons.class);
     Icon Box = IconLoader.getIcon("/images/icons/box.svg", ToolboxIcons.class);
+    /**
+     * Calendar button shown in date fields.
+     */
+    Icon Calendar = IconLoader.getIcon("/images/icons/calendar.svg", ToolboxIcons.class);
     Icon Chart = IconLoader.getIcon("/images/icons/chart.svg", ToolboxIcons.class);
     Icon Check = IconLoader.getIcon("/images/icons/check.svg", ToolboxIcons.class);
     Icon Close = IconLoader.getIcon("/images/icons/close.svg", ToolboxIcons.class);
@@ -42,7 +51,10 @@ public interface ToolboxIcons {
     Icon VeevaXml = IconLoader.getIcon("/images/icons/veeva-xml.svg", ToolboxIcons.class);
     Icon Trash = IconLoader.getIcon("/images/icons/trash.svg", ToolboxIcons.class);
 
-    // Aliases
+    /**
+     * Icon for API features. The constants from here on are aliases that name an icon by what it stands for in
+     * the plugin, so the artwork behind a concept can change in one place.
+     */
     Icon Api = Globe;
     Icon Component = Puzzle;
     Icon ComponentFolder = Stack;

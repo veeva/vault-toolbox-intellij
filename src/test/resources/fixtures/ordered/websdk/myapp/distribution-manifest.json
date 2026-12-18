@@ -1,0 +1,9 @@
+{
+  "name": "myapp",
+  "entry": "app.js",
+  "pages": [
+    {
+      "path": "index.html"
+    }
+  ]
+}

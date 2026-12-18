@@ -20,6 +20,9 @@ final class LogFileNameUtils {
     private static final Pattern DATE_PATTERN = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
     private static final String ANALYSIS_FOLDER = "analysis";
 
+    /**
+     * Prevents instantiation of this static utility class.
+     */
     private LogFileNameUtils() {
     }
 

@@ -1,8 +1,10 @@
 package com.veeva.vault.toolbox.intellij.tasks;
 
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.vfs.VfsUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.veeva.vault.toolbox.core.utils.FileIO;
@@ -86,28 +88,34 @@ public class ExtractSdkTask extends ToolboxTask {
 			
 			deleteMissingFiles();
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (ProcessCanceledException cancellation) {
+			throw cancellation;
+		}
+		catch (Exception extractFailure) {
+			logger.error(extractFailure.getMessage(), extractFailure);
 			success = false;
 		}
 	}
 
 	/**
-	 * Scans the SDK extraction directory recursively to build a list of existing Java source files.
+	 * Scans the SDK extraction directory recursively to build a list of existing Java source files,
+	 * stored as system-independent paths.
 	 *
-	 * @param vf the directory or file to scan
+	 * @param virtualFile the directory or file to scan
 	 */
-	private void loadOldFiles(VirtualFile vf) {
-		if (vf.getPath().endsWith(".java")) {
-			oldFiles.add(vf.getPath());
+	private void loadOldFiles(VirtualFile virtualFile) {
+		if (virtualFile.getPath().endsWith(".java")) {
+			oldFiles.add(FileUtil.toSystemIndependentName(virtualFile.getPath()));
 		}
-		for (VirtualFile child : vf.getChildren()) {
+		for (VirtualFile child : virtualFile.getChildren()) {
 			loadOldFiles(child);
 		}
 	}
 
 	/**
-	 * Removes local SDK source files that were not found in the recent vault extraction.
+	 * Removes local SDK source files that were not found in the recent vault extraction. Both lists hold
+	 * system-independent paths, so the comparison also holds on Windows, where
+	 * {@link File#getAbsolutePath()} uses backslashes.
 	 */
 	private void deleteMissingFiles() {
 		for (String oldFile : oldFiles) {
@@ -129,7 +137,7 @@ public class ExtractSdkTask extends ToolboxTask {
 	 */
 	private List<String> discoverSdkComponents(ProgressIndicator indicator) throws Exception {
 		indicator.setIndeterminate(true);
-		indicator.setText("Discovering SDK components...");
+		indicator.setText("Discovering SDK components");
 		List<String> componentNames = new ArrayList<>();
 		String nextPage = null;
 		do {
@@ -179,7 +187,8 @@ public class ExtractSdkTask extends ToolboxTask {
 
 	/**
 	 * Retrieves each source file, writes it to the local Java source tree,
-	 * and registers its checksum with the project. Updates the progress indicator deterministically.
+	 * and registers its checksum with the project. Paths are registered in system-independent form so
+	 * they resolve against the project base path on Windows too. Updates the progress indicator deterministically.
 	 *
 	 * @param componentNames the list of component names to download
 	 * @param indicator the progress indicator
@@ -220,13 +229,14 @@ public class ExtractSdkTask extends ToolboxTask {
 				}
 
 				String fileContent = new String(sdkResponse.getBinaryContent());
+				String localPath = FileUtil.toSystemIndependentName(localFile.getAbsolutePath());
 				FileIO.makeDirectories(localFile.getParentFile());
-				toolboxProject.includeFile(localFile.getParentFile().getAbsolutePath());
+				toolboxProject.includeFile(FileUtil.toSystemIndependentName(localFile.getParentFile().getAbsolutePath()));
 				FileUtils.writeStringToFile(localFile, fileContent, "UTF-8");
-				toolboxProject.includeFile(localFile.getAbsolutePath(), getMd5(fileContent));
-				newFiles.add(localFile.getAbsolutePath());
-			} catch (Exception e) {
-				logger.error("Failed to download SDK file: " + componentName, e);
+				toolboxProject.includeFile(localPath, getMd5(fileContent));
+				newFiles.add(localPath);
+			} catch (Exception downloadFailure) {
+				logger.error("Failed to download SDK file: " + componentName, downloadFailure);
 				success = false;
 				return;
 			}
@@ -258,8 +268,8 @@ public class ExtractSdkTask extends ToolboxTask {
 				});
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception completionFailure) {
+			logger.error(completionFailure.getMessage(), completionFailure);
 		}
 	}
 }

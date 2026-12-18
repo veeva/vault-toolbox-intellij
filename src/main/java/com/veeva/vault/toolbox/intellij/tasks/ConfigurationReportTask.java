@@ -1,5 +1,6 @@
 package com.veeva.vault.toolbox.intellij.tasks;
 
+import com.veeva.vault.toolbox.intellij.ui.ToolboxNotifications;
 import com.intellij.ide.projectView.ProjectView;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.progress.ProcessCanceledException;
@@ -85,15 +86,15 @@ public class ConfigurationReportTask extends ToolboxTask {
                 outputFile.delete();
             }
         }
-        catch (ProcessCanceledException e) {
-            throw e;
+        catch (ProcessCanceledException cancellation) {
+            throw cancellation;
         }
-        catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        catch (Exception exception) {
+            logger.error(exception.getMessage(), exception);
             if (reportResult == null) {
                 reportResult = new DeploymentResult();
             }
-            reportResult.addErrorMessage("Exception: " + e.getMessage());
+            reportResult.addErrorMessage("Exception: " + exception.getMessage());
         }
 
         indicator.checkCanceled();
@@ -119,14 +120,12 @@ public class ConfigurationReportTask extends ToolboxTask {
                 message.showError();
                 return;
             }
-            message.setTitle("Configuration Report");
-            message.append("Configuration Report successfully downloaded and extracted!");
-            message.showInformation();
+            ToolboxNotifications.info(toolboxProject.getProject(), "Configuration Report", "Configuration report downloaded");
 
             ApplicationManager.getApplication().invokeLater(this::revealReportFolder);
         }
-        catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        catch (Exception exception) {
+            logger.error(exception.getMessage(), exception);
         } finally {
             isDownloading.set(false);
         }
@@ -140,17 +139,17 @@ public class ConfigurationReportTask extends ToolboxTask {
         if (reportFolder == null || !reportFolder.exists()) {
             return;
         }
-        VirtualFile vFolder = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(reportFolder);
-        if (vFolder == null) {
+        VirtualFile virtualFolder = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(reportFolder);
+        if (virtualFolder == null) {
             return;
         }
-        vFolder.refresh(false, true);
+        virtualFolder.refresh(false, true);
 
         ToolWindow projectWindow = ToolWindowManager.getInstance(toolboxProject.getProject())
                 .getToolWindow(ToolWindowId.PROJECT_VIEW);
         if (projectWindow != null) {
             projectWindow.activate(() ->
-                    ProjectView.getInstance(toolboxProject.getProject()).select(null, vFolder, true));
+                    ProjectView.getInstance(toolboxProject.getProject()).select(null, virtualFolder, true));
         }
     }
 

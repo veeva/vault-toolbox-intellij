@@ -14,12 +14,15 @@ import javax.swing.*;
 import java.awt.*;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 
+/**
+ * Dialog that collects the options for downloading a Vault configuration report: which
+ * components to include, an optional modified-since date, component type filters, and the
+ * Excel output format.
+ */
 public class ConfigurationReportDialog extends DialogWrapper {
 
     private JBCheckBox includeVaultSettingsCb;
@@ -31,76 +34,94 @@ public class ConfigurationReportDialog extends DialogWrapper {
     private JBTextField componentTypesField;
     private ComboBox<String> outputFormatComboBox;
 
+    /**
+     * Creates and initializes the configuration report dialog.
+     *
+     * @param project The current IntelliJ project, or {@code null} when none is open.
+     */
     public ConfigurationReportDialog(@Nullable Project project) {
         super(project);
         setTitle("Download Configuration Report");
         init();
     }
 
+    /**
+     * Builds the form with the include checkboxes, the modified-since date picker (enabled only
+     * when its checkbox is selected), the component types field, and the output format selector.
+     *
+     * @return The options form panel.
+     */
     @Override
     protected @Nullable JComponent createCenterPanel() {
         JPanel panel = new JPanel(new GridBagLayout());
-        GridBagConstraints gbc = new GridBagConstraints();
-        gbc.insets = JBUI.insets(5);
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.gridx = 0;
-        gbc.gridy = 0;
-        gbc.weightx = 1.0;
+        GridBagConstraints constraints = new GridBagConstraints();
+        constraints.insets = JBUI.insets(5);
+        constraints.fill = GridBagConstraints.HORIZONTAL;
+        constraints.gridx = 0;
+        constraints.gridy = 0;
+        constraints.weightx = 1.0;
 
         includeVaultSettingsCb = new JBCheckBox("Include Vault Settings", true);
         includeVaultSettingsCb.setToolTipText("If checked, Vault Settings are included. Enabled by default.");
-        panel.add(includeVaultSettingsCb, gbc);
+        panel.add(includeVaultSettingsCb, constraints);
 
-        gbc.gridy++;
+        constraints.gridy++;
         includeInactiveComponentsCb = new JBCheckBox("Include Inactive Components", false);
         includeInactiveComponentsCb.setToolTipText("If checked, inactive components and subcomponents are included in the report.");
-        panel.add(includeInactiveComponentsCb, gbc);
+        panel.add(includeInactiveComponentsCb, constraints);
 
-        gbc.gridy++;
+        constraints.gridy++;
         includeDocBinderTemplatesCb = new JBCheckBox("Include Doc Binder Templates", true);
         includeDocBinderTemplatesCb.setToolTipText("If checked, document and binder templates are included. Enabled by default.");
-        panel.add(includeDocBinderTemplatesCb, gbc);
+        panel.add(includeDocBinderTemplatesCb, constraints);
 
-        gbc.gridy++;
+        constraints.gridy++;
         suppressEmptyResultsCb = new JBCheckBox("Suppress Empty Results", false);
         suppressEmptyResultsCb.setToolTipText("If checked, Vault excludes tabs with only header rows from the report.");
-        panel.add(suppressEmptyResultsCb, gbc);
+        panel.add(suppressEmptyResultsCb, constraints);
 
-        gbc.gridy++;
+        constraints.gridy++;
         enableModifiedSinceCb = new JBCheckBox("Include Components Modified Since:");
         enableModifiedSinceCb.setToolTipText("Only include components modified since the specified date. Not available for subcomponents.");
-        panel.add(enableModifiedSinceCb, gbc);
+        panel.add(enableModifiedSinceCb, constraints);
 
-        gbc.gridy++;
+        constraints.gridy++;
         modifiedSincePicker = new DateTimePickerControl(null, null);
         modifiedSincePicker.setEnabled(false);
         modifiedSincePicker.setTimeVisible(false);
-        enableModifiedSinceCb.addActionListener(e -> modifiedSincePicker.setEnabled(enableModifiedSinceCb.isSelected()));
-        panel.add(modifiedSincePicker, gbc);
+        enableModifiedSinceCb.addActionListener(event -> modifiedSincePicker.setEnabled(enableModifiedSinceCb.isSelected()));
+        panel.add(modifiedSincePicker, constraints);
 
-        gbc.gridy++;
+        constraints.gridy++;
         JBLabel componentTypesLabel = new JBLabel("Component Types (comma-separated):");
         componentTypesLabel.setToolTipText("Add a comma-separated list of component types to include (e.g., Doclifecycle,Workflow). If empty, includes all.");
-        panel.add(componentTypesLabel, gbc);
+        panel.add(componentTypesLabel, constraints);
 
-        gbc.gridy++;
+        constraints.gridy++;
         componentTypesField = new JBTextField();
         componentTypesField.setToolTipText("Add a comma-separated list of component types to include (e.g., Doclifecycle,Workflow). If empty, includes all.");
-        panel.add(componentTypesField, gbc);
+        panel.add(componentTypesField, constraints);
 
-        gbc.gridy++;
+        constraints.gridy++;
         JBLabel outputFormatLabel = new JBLabel("Output Format:");
         outputFormatLabel.setToolTipText("Output report as Excel (XSLX) or Excel Macro-Enabled (XLSM). Defaults to Excel Macro-Enabled.");
-        panel.add(outputFormatLabel, gbc);
+        panel.add(outputFormatLabel, constraints);
 
-        gbc.gridy++;
+        constraints.gridy++;
         outputFormatComboBox = new ComboBox<>(new String[]{"Excel Macro-Enabled (XLSM)", "Excel (XLSX)"});
         outputFormatComboBox.setToolTipText("Output report as Excel (XSLX) or Excel Macro-Enabled (XLSM). Defaults to Excel Macro-Enabled.");
-        panel.add(outputFormatComboBox, gbc);
+        panel.add(outputFormatComboBox, constraints);
 
         return panel;
     }
 
+    /**
+     * Builds report options from the current form values. The modified-since date is set only
+     * when its checkbox is selected, and component types only when at least one non-blank type
+     * is entered.
+     *
+     * @return The configuration report options selected in the dialog.
+     */
     public ConfigurationReport.Options getOptions() {
         ConfigurationReport.Options options = new ConfigurationReport.Options();
         
@@ -110,9 +131,9 @@ public class ConfigurationReportDialog extends DialogWrapper {
         options.suppressEmptyResults = suppressEmptyResultsCb.isSelected();
         
         if (enableModifiedSinceCb.isSelected()) {
-            LocalDateTime dt = modifiedSincePicker.getSelectedDateTime();
-            if (dt != null) {
-                options.includeComponentsModifiedSince = dt.atZone(ZoneId.systemDefault());
+            LocalDateTime modifiedSince = modifiedSincePicker.getSelectedDateTime();
+            if (modifiedSince != null) {
+                options.includeComponentsModifiedSince = modifiedSince.atZone(ZoneId.systemDefault());
             }
         }
         
@@ -120,7 +141,7 @@ public class ConfigurationReportDialog extends DialogWrapper {
         if (!types.isEmpty()) {
             List<String> typeList = Arrays.stream(types.split(","))
                                           .map(String::trim)
-                                          .filter(s -> !s.isEmpty())
+                                          .filter(componentType -> !componentType.isEmpty())
                                           .collect(Collectors.toList());
             if (!typeList.isEmpty()) {
                 options.componentTypes = typeList;

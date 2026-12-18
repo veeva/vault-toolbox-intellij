@@ -9,6 +9,7 @@ public class MdlLanguage extends Language {
 
     public static final MdlLanguage INSTANCE = new MdlLanguage();
 
+    /** Creates the language with the {@code MDL} identifier. */
     public MdlLanguage() {
         super("MDL");
     }

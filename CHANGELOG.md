@@ -1,5 +1,18 @@
 # Vault Toolbox IntelliJ Plugin Changelog
 
+## [26.3.0] - 2026-12-17
+
+- Added support for the Vault 26R3 unordered package (VPK) format, now the default for new packages, with pre-build validation.
+- Added sign-in with Vault API access tokens, with expiration reminders, renewal, and token management.
+- Added Vault API version selection at the bottom right of the tool window.
+- Added Vault Release, Security Profile, and token status to the Vault Info panel.
+- Improved saved credentials with clearer labels and an Expires column.
+- Upgraded `VAPIL` dependency to version `26.3.0`. Vault API requests now default to v26.3.
+- Added support for IntelliJ IDEA 2026.3 and future releases.
+- Fixed sign-in issues, the deployment summary count, and missing Vault Info fields.
+- Fixed project templates including broken prebuilt package files.
+- General bug fixes and UI improvements.
+
 ## [26.1.3] - 2026-05-26
 
 - Added the ability to manually import external `.zip` log archives into Developer Logs, and a generic File Viewer to natively preview downloaded files, archives, and logs directly within the IDE.

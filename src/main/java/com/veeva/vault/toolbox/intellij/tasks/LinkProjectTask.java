@@ -34,8 +34,8 @@ public class LinkProjectTask extends ToolboxTask {
 				ApplicationManager.getApplication().invokeLater(toolboxProject::linkProject);
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 }

@@ -27,7 +27,7 @@ public class ConfigurationReport {
     private static final Logger logger = LoggerFactory.getLogger(ConfigurationReport.class);
 
     private static final int JOB_WAIT_SECONDS = 11;
-    private static final int MAX_STATUS_RETRIES = 20;
+    private static final int MAX_STATUS_RETRIES = 55;
     private static final String JOB_STATUS_SUCCESS = "SUCCESS";
     private static final Set<String> TERMINAL_JOB_STATUSES =
             Set.of(JOB_STATUS_SUCCESS, "FAILED", "ERRORS_ENCOUNTERED", "COMPLETED");
@@ -76,24 +76,7 @@ public class ConfigurationReport {
                 if (options.includeDocBinderTemplates != null) request.setIncludeDocBinderTemplates(options.includeDocBinderTemplates);
                 if (options.suppressEmptyResults != null) request.setSuppressEmptyResults(options.suppressEmptyResults);
                 if (options.componentTypes != null && !options.componentTypes.isEmpty()) {
-                    try {
-                        for (java.lang.reflect.Method method : request.getClass().getMethods()) {
-                            if (method.getName().toLowerCase().contains("componenttype")) {
-                                Class<?>[] paramTypes = method.getParameterTypes();
-                                if (paramTypes.length == 1) {
-                                    if (paramTypes[0] == String.class) {
-                                        method.invoke(request, String.join(",", options.componentTypes));
-                                        break;
-                                    } else if (java.util.List.class.isAssignableFrom(paramTypes[0])) {
-                                        method.invoke(request, options.componentTypes);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    } catch (Exception e) {
-                        logger.warn("Failed to set component types via reflection", e);
-                    }
+                    request.setComponentsType(options.componentTypes);
                 }
                 if (options.outputFormat != null) request.setOutputFormat(options.outputFormat);
             }
@@ -110,7 +93,12 @@ public class ConfigurationReport {
                 return deploymentResult;
             }
 
-            String status = jobStatusResponse.getData().getStatus();
+            String status = readJobStatus(jobStatusResponse);
+            if (status == null || !TERMINAL_JOB_STATUSES.contains(status)) {
+                deploymentResult.addErrorMessage("Vault is still running the configuration report job (Job ID "
+                        + jobCreateResponse.getJobId() + ") and the toolbox stopped waiting for it.");
+                return deploymentResult;
+            }
             if (!JOB_STATUS_SUCCESS.equals(status)) {
                 deploymentResult.addErrorMessage("Report job finished with status: " + status);
                 return deploymentResult;
@@ -137,9 +125,9 @@ public class ConfigurationReport {
             if (unzip && outputFile.exists()) {
                 FileIO.unzipFiles(outputFile, outputFile.getParentFile());
             }
-        } catch (Exception e) {
-            logger.error("Failed to download configuration report", e);
-            deploymentResult.addErrorMessage(e.getMessage());
+        } catch (Exception exception) {
+            logger.error("Failed to download configuration report", exception);
+            deploymentResult.addErrorMessage(exception.getMessage());
         }
         return deploymentResult;
     }
@@ -165,11 +153,26 @@ public class ConfigurationReport {
             progressConsumer.accept(new ProgressResult("Checking job status for Job ID = " + jobId));
             jobStatusResponse = vaultClient.newRequest(JobRequest.class).retrieveJobStatus(jobId);
 
-            if (TERMINAL_JOB_STATUSES.contains(jobStatusResponse.getData().getStatus())) {
+            String status = readJobStatus(jobStatusResponse);
+            if (status != null && TERMINAL_JOB_STATUSES.contains(status)) {
                 return jobStatusResponse;
             }
         }
         return jobStatusResponse;
+    }
+
+    /**
+     * Reads the job status from a status response. A failed status call, such as a network error or
+     * an expired session, returns a response with no data; polling treats that as not finished yet.
+     *
+     * @param jobStatusResponse the status response, or {@code null}
+     * @return the job status, or {@code null} if the response carried none
+     */
+    private static String readJobStatus(JobStatusResponse jobStatusResponse) {
+        if (jobStatusResponse == null || jobStatusResponse.getData() == null) {
+            return null;
+        }
+        return jobStatusResponse.getData().getStatus();
     }
 
     /**
@@ -191,7 +194,7 @@ public class ConfigurationReport {
                 Thread.sleep(1000);
             }
             return true;
-        } catch (InterruptedException e) {
+        } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return false;
         }

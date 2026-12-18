@@ -23,14 +23,14 @@ public class UnlinkProjectAction extends ToolboxAction {
 	 */
 	@Override
 	public void actionPerformed(AnActionEvent anActionEvent) {
-		super.actionPerformed(anActionEvent);
 		try {
+			ToolboxProject toolboxProject = toolboxProjectOf(anActionEvent);
 			if (toolboxProject != null && toolboxProject.isToolboxEnabled()) {
 				new UnlinkProjectTask(toolboxProject.getProject()).queue();
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 
@@ -44,18 +44,19 @@ public class UnlinkProjectAction extends ToolboxAction {
 	public void update(@NotNull AnActionEvent anActionEvent) {
 		super.update(anActionEvent);
 		try {
+			boolean isAvailable = false;
+			ToolboxProject toolboxProject = toolboxProjectOf(anActionEvent);
 			if (toolboxProject != null && toolboxProject.isToolboxEnabled()) {
 				VirtualFile virtualFile = anActionEvent.getData(CommonDataKeys.VIRTUAL_FILE);
 				if (ToolboxProject.isProjectFile(virtualFile, anActionEvent.getProject())) {
-					isEnabled = true;
-					isVisible = true;
+					isAvailable = true;
 				}
 			}
-			anActionEvent.getPresentation().setEnabled(isEnabled);
-			anActionEvent.getPresentation().setVisible(isVisible);
+			anActionEvent.getPresentation().setEnabled(isAvailable);
+			anActionEvent.getPresentation().setVisible(isAvailable);
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 

@@ -1,5 +1,6 @@
 package com.veeva.vault.toolbox.intellij.ui;
 
+import com.intellij.openapi.ui.Messages;
 import com.intellij.icons.AllIcons;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.options.ShowSettingsUtil;
@@ -9,7 +10,11 @@ import com.intellij.ui.TitledSeparator;
 import com.intellij.ui.components.*;
 import com.intellij.util.ui.FormBuilder;
 import com.intellij.util.ui.JBUI;
+import com.veeva.vault.toolbox.core.models.VpkBuildManifest;
+import com.intellij.ui.JBColor;
+import com.veeva.vault.toolbox.core.auth.ApiAccessTokens;
 import com.veeva.vault.toolbox.intellij.credentials.VaultCredentialManager;
+import com.veeva.vault.toolbox.intellij.project.ToolboxProject;
 import com.veeva.vault.toolbox.intellij.settings.SavedCredential;
 import com.veeva.vault.toolbox.intellij.settings.Vault;
 import com.intellij.ui.table.JBTable;
@@ -17,10 +22,18 @@ import javax.swing.*;
 import javax.swing.event.RowSorterEvent;
 import javax.swing.event.RowSorterListener;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.DefaultTableCellRenderer;
+import javax.swing.table.TableRowSorter;
 import java.awt.*;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.FormatStyle;
+import com.intellij.openapi.util.text.StringUtil;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Provides the UI control for managing application settings within the Vault Toolbox plugin.
@@ -34,21 +47,25 @@ public class AppSettingsControl {
     private final JBTextField usernameField = new JBTextField();
     private final JBTextField csvMaxRowsField = new JBTextField(6);
     private final JBCheckBox openLogsInDesktopField = new JBCheckBox("Automatically open analyzed logs in Desktop");
+    private final JComboBox<VpkBuildManifest.Format> defaultVpkFormatField = new JComboBox<>(VpkBuildManifest.Format.values());
     private final JSpinner connectionTimeoutField = new JSpinner(new SpinnerNumberModel(15, 1, 300, 1));
     private final JBRadioButton basicAuthField = new JBRadioButton("Basic");
     private final JBRadioButton sessionIdField = new JBRadioButton("Session");
+    private final JBRadioButton apiTokenField = new JBRadioButton("API Token");
     private final JBPanel authenticationTypePanel = new JBPanel();
     private final ButtonGroup authGroup = new ButtonGroup();
     private final JBCheckBox allowAllCertificatesField = new JBCheckBox("Allow All Certificates");
     private final JBCheckBox enableSdkInspectionsField = new JBCheckBox("Vault Java SDK Code Inspections");
 
     private final List<SavedCredential> credentials = new ArrayList<>();
+    private final List<String> pendingSecretDeletionIds = new ArrayList<>();
+    private final Map<String, PendingSecret> pendingSecrets = new HashMap<>();
     private final CredentialTableModel tableModel = new CredentialTableModel();
     private final JBTable credentialsTable = new JBTable(tableModel);
 
     private static final int PAGE_SIZE = 10;
     private int currentPage = 0;
-    private JButton prevPageButton;
+    private JButton previousPageButton;
     private JButton nextPageButton;
     private JLabel pageLabel;
 
@@ -62,17 +79,23 @@ public class AppSettingsControl {
     public AppSettingsControl() {
         authGroup.add(basicAuthField);
         authGroup.add(sessionIdField);
+        authGroup.add(apiTokenField);
 
-        authenticationTypePanel.setLayout(new GridLayout(1, 2));
+        authenticationTypePanel.setLayout(new GridLayout(1, 3));
         authenticationTypePanel.add(basicAuthField);
         authenticationTypePanel.add(sessionIdField);
+        authenticationTypePanel.add(apiTokenField);
 
-        basicAuthField.addActionListener(e -> changeAuthenticationType());
-        sessionIdField.addActionListener(e -> changeAuthenticationType());
+        basicAuthField.addActionListener(event -> changeAuthenticationType());
+        sessionIdField.addActionListener(event -> changeAuthenticationType());
+        apiTokenField.addActionListener(event -> changeAuthenticationType());
 
         JPanel southWrapper = new JPanel(new BorderLayout(0, 0));
         southWrapper.add(buildFileViewerSection(), BorderLayout.NORTH);
-        southWrapper.add(buildCodeAnalysisSection(), BorderLayout.CENTER);
+        JPanel lowerSections = new JPanel(new BorderLayout(0, 0));
+        lowerSections.add(buildPackagesSection(), BorderLayout.NORTH);
+        lowerSections.add(buildCodeAnalysisSection(), BorderLayout.CENTER);
+        southWrapper.add(lowerSections, BorderLayout.CENTER);
 
         mainPanel = new JPanel(new BorderLayout(0, 0));
         mainPanel.add(buildAuthenticationSection(), BorderLayout.CENTER);
@@ -95,23 +118,35 @@ public class AppSettingsControl {
                 .getPanel();
 
         credentialsTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        credentialsTable.getEmptyText().setText("No saved credentials. Click Add to save one");
         credentialsTable.setAutoResizeMode(JTable.AUTO_RESIZE_ALL_COLUMNS);
         credentialsTable.getColumnModel().getColumn(0).setPreferredWidth(60);
         credentialsTable.getColumnModel().getColumn(0).setMaxWidth(60);
         credentialsTable.getColumnModel().getColumn(4).setPreferredWidth(80);
         credentialsTable.getColumnModel().getColumn(4).setMaxWidth(80);
+        credentialsTable.getColumnModel().getColumn(5).setPreferredWidth(110);
+        credentialsTable.getColumnModel().getColumn(5).setCellRenderer(new TokenExpirationRenderer());
         credentialsTable.setRowHeight(credentialsTable.getRowHeight() + 4);
 
         credentialsTable.setAutoCreateRowSorter(true);
+        if (credentialsTable.getRowSorter() instanceof TableRowSorter<?> tableRowSorter) {
+            tableRowSorter.setComparator(5, Comparator.comparing(TokenExpirationCell::sortKey));
+        }
         credentialsTable.getRowSorter().addRowSorterListener(new RowSorterListener() {
+            /**
+             * Re-sorts the full credential list (not just the visible page) when the user
+             * changes the table's sort order, then returns to the first page.
+             *
+             * @param event the row sorter event
+             */
             @Override
-            public void sorterChanged(RowSorterEvent e) {
-                if (e.getType() != RowSorterEvent.Type.SORT_ORDER_CHANGED || sortingInProgress) return;
-                List<? extends RowSorter.SortKey> keys = credentialsTable.getRowSorter().getSortKeys();
-                if (!keys.isEmpty()) {
-                    RowSorter.SortKey key = keys.get(0);
-                    sortColumn = key.getColumn();
-                    sortAscending = key.getSortOrder() == SortOrder.ASCENDING;
+            public void sorterChanged(RowSorterEvent event) {
+                if (event.getType() != RowSorterEvent.Type.SORT_ORDER_CHANGED || sortingInProgress) return;
+                List<? extends RowSorter.SortKey> sortKeys = credentialsTable.getRowSorter().getSortKeys();
+                if (!sortKeys.isEmpty()) {
+                    RowSorter.SortKey primarySortKey = sortKeys.get(0);
+                    sortColumn = primarySortKey.getColumn();
+                    sortAscending = primarySortKey.getSortOrder() == SortOrder.ASCENDING;
                 } else {
                     sortColumn = -1;
                 }
@@ -135,17 +170,17 @@ public class AppSettingsControl {
         removeButton.setEnabled(false);
         setDefaultButton.setEnabled(false);
 
-        credentialsTable.getSelectionModel().addListSelectionListener(e -> {
+        credentialsTable.getSelectionModel().addListSelectionListener(event -> {
             boolean selected = credentialsTable.getSelectedRow() >= 0;
             editButton.setEnabled(selected);
             removeButton.setEnabled(selected);
             setDefaultButton.setEnabled(selected);
         });
 
-        addButton.addActionListener(e -> onAddCredential());
-        editButton.addActionListener(e -> onEditCredential());
-        removeButton.addActionListener(e -> onRemoveCredential());
-        setDefaultButton.addActionListener(e -> onSetDefault());
+        addButton.addActionListener(event -> onAddCredential());
+        editButton.addActionListener(event -> onEditCredential());
+        removeButton.addActionListener(event -> onRemoveCredential());
+        setDefaultButton.addActionListener(event -> onSetDefault());
 
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
         buttonPanel.add(addButton);
@@ -154,16 +189,16 @@ public class AppSettingsControl {
         buttonPanel.add(Box.createHorizontalStrut(8));
         buttonPanel.add(setDefaultButton);
 
-        prevPageButton = new JButton(AllIcons.Actions.Back);
+        previousPageButton = new JButton(AllIcons.Actions.Back);
         nextPageButton = new JButton(AllIcons.Actions.Forward);
         pageLabel = new JLabel("1 / 1", SwingConstants.CENTER);
-        prevPageButton.setMargin(JBUI.emptyInsets());
+        previousPageButton.setMargin(JBUI.emptyInsets());
         nextPageButton.setMargin(JBUI.emptyInsets());
-        prevPageButton.addActionListener(e -> { currentPage--; refreshPage(); });
-        nextPageButton.addActionListener(e -> { currentPage++; refreshPage(); });
+        previousPageButton.addActionListener(event -> { currentPage--; refreshPage(); });
+        nextPageButton.addActionListener(event -> { currentPage++; refreshPage(); });
 
         JPanel pagePanel = new JPanel(new FlowLayout(FlowLayout.CENTER, 4, 2));
-        pagePanel.add(prevPageButton);
+        pagePanel.add(previousPageButton);
         pagePanel.add(pageLabel);
         pagePanel.add(nextPageButton);
 
@@ -179,6 +214,26 @@ public class AppSettingsControl {
         section.add(northPanel, BorderLayout.NORTH);
         section.add(scrollPane, BorderLayout.CENTER);
         section.add(tableButtons, BorderLayout.SOUTH);
+        return section;
+    }
+
+    /**
+     * Builds the Deployment Packages section with the default VPK format.
+     *
+     * @return the Deployment Packages section panel
+     */
+    private JPanel buildPackagesSection() {
+        JPanel comboWrapper = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        comboWrapper.add(defaultVpkFormatField);
+        JPanel form = FormBuilder.createFormBuilder()
+                .addLabeledComponent(PackageFormatHelp.createLabelWithHelp("Default VPK format",
+                        "Applies to new packages only."), comboWrapper, 1, false)
+                .getPanel();
+
+        JPanel section = new JPanel(new BorderLayout(0, 6));
+        section.setBorder(JBUI.Borders.emptyTop(8));
+        section.add(new TitledSeparator("Deployment Packages"), BorderLayout.NORTH);
+        section.add(form, BorderLayout.CENTER);
         return section;
     }
 
@@ -209,40 +264,32 @@ public class AppSettingsControl {
         SavedCredentialDialog dialog = new SavedCredentialDialog(mainPanel, null);
         if (!dialog.showAndGet()) return;
 
-        SavedCredential newCred = dialog.getCredential();
-        int dupIdx = indexOfCredentialByLabel(newCred.label, null);
-        if (dupIdx >= 0) {
-            int choice = JOptionPane.showConfirmDialog(mainPanel,
-                    "A credential with label \"" + newCred.label + "\" already exists. Overwrite it?",
-                    "Duplicate Label", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
-            if (choice != JOptionPane.YES_OPTION) return;
+        SavedCredential newCredential = dialog.getCredential();
+        int duplicateIndex = indexOfCredentialByLabel(newCredential.label, null);
+        if (duplicateIndex >= 0) {
+            int choice = Messages.showOkCancelDialog(mainPanel,
+                    "A credential labeled \"" + newCredential.label + "\" already exists. Replace it with the new one?",
+                    "Duplicate Credential Label", "Replace", Messages.getCancelButton(), Messages.getWarningIcon());
+            if (choice != Messages.OK) return;
 
-            SavedCredential existing = credentials.get(dupIdx);
-            existing.vaultDNS = newCred.vaultDNS;
-            existing.username = newCred.username;
-            existing.authenticationType = newCred.authenticationType;
-            existing.isDefault = newCred.isDefault;
+            SavedCredential existing = credentials.get(duplicateIndex);
+            existing.vaultDNS = newCredential.vaultDNS;
+            existing.username = newCredential.username;
+            existing.authenticationType = newCredential.authenticationType;
+            existing.isDefault = newCredential.isDefault;
+            existing.apiTokenName = newCredential.apiTokenName;
+            existing.apiTokenExpirationDate = newCredential.apiTokenExpirationDate;
+            rememberSecret(existing, dialog.getPlaintextSecret());
 
-            String plainPassword = dialog.getPlaintextPassword();
-            String plainSessionId = dialog.getPlaintextSessionId();
-            ApplicationManager.getApplication().executeOnPooledThread(() -> {
-                if (existing.authenticationType == Vault.AuthenticationType.BASIC) {
-                    if (!plainPassword.isEmpty())
-                        VaultCredentialManager.setUsernamePasswordById(existing.id, existing.username, plainPassword);
-                } else {
-                    if (!plainSessionId.isEmpty())
-                        VaultCredentialManager.setSessionIdById(existing.id, plainSessionId);
-                }
-            });
-
-            currentPage = dupIdx / PAGE_SIZE;
+            currentPage = duplicateIndex / PAGE_SIZE;
             refreshPage();
-            credentialsTable.setRowSelectionInterval(dupIdx % PAGE_SIZE, dupIdx % PAGE_SIZE);
+            credentialsTable.setRowSelectionInterval(duplicateIndex % PAGE_SIZE, duplicateIndex % PAGE_SIZE);
             return;
         }
 
-        if (newCred.isDefault) credentials.forEach(c -> c.isDefault = false);
-        credentials.add(newCred);
+        if (newCredential.isDefault) credentials.forEach(otherCredential -> otherCredential.isDefault = false);
+        credentials.add(newCredential);
+        rememberSecret(newCredential, dialog.getPlaintextSecret());
         currentPage = (credentials.size() - 1) / PAGE_SIZE;
         refreshPage();
         int newRow = (credentials.size() - 1) % PAGE_SIZE;
@@ -250,39 +297,70 @@ public class AppSettingsControl {
     }
 
     /**
-     * Handles the action of editing an existing credential.
+     * Handles the action of editing an existing credential. The dialog edits a copy, which is applied to the
+     * credential only once the edit is accepted, so declining to replace a credential with the same label
+     * leaves the edited credential exactly as it was.
      */
     private void onEditCredential() {
         int tableRow = credentialsTable.getSelectedRow();
         if (tableRow < 0) return;
-        int credIdx = credIdx(credentialsTable.convertRowIndexToModel(tableRow));
-        SavedCredential cred = credentials.get(credIdx);
-        String oldLabel = cred.label;
-        SavedCredentialDialog dialog = new SavedCredentialDialog(mainPanel, cred);
+        int credentialIndex = toCredentialIndex(credentialsTable.convertRowIndexToModel(tableRow));
+        SavedCredential credential = credentials.get(credentialIndex);
+        SavedCredential editedCredential = credential.copy();
+        SavedCredentialDialog dialog = new SavedCredentialDialog(mainPanel, editedCredential, unsavedSecretFor(credential));
         if (!dialog.showAndGet()) return;
 
-        if (!cred.label.equalsIgnoreCase(oldLabel)) {
-            int dupIdx = indexOfCredentialByLabel(cred.label, cred);
-            if (dupIdx >= 0) {
-                int choice = JOptionPane.showConfirmDialog(mainPanel,
-                        "A credential with label \"" + cred.label + "\" already exists. Replace it?",
-                        "Duplicate Label", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
-                if (choice != JOptionPane.YES_OPTION) {
-                    cred.label = oldLabel;
-                    refreshPage();
+        if (!editedCredential.label.equalsIgnoreCase(credential.label)) {
+            int duplicateIndex = indexOfCredentialByLabel(editedCredential.label, credential);
+            if (duplicateIndex >= 0) {
+                int choice = Messages.showOkCancelDialog(mainPanel,
+                        "A credential labeled \"" + editedCredential.label + "\" already exists. Replace it with this one?",
+                        "Duplicate Credential Label", "Replace", Messages.getCancelButton(), Messages.getWarningIcon());
+                if (choice != Messages.OK) {
                     return;
                 }
-                SavedCredential replaced = credentials.remove(dupIdx);
-                if (dupIdx < credIdx) credIdx--;
-                ApplicationManager.getApplication().executeOnPooledThread(() ->
-                        VaultCredentialManager.deleteCredentialById(replaced.id));
+                SavedCredential replaced = credentials.remove(duplicateIndex);
+                if (duplicateIndex < credentialIndex) credentialIndex--;
+                pendingSecretDeletionIds.add(replaced.id);
+                pendingSecrets.remove(replaced.id);
             }
         }
 
-        if (cred.isDefault) credentials.forEach(c -> { if (c != cred) c.isDefault = false; });
-        currentPage = credIdx / PAGE_SIZE;
+        credential.copyFieldsFrom(editedCredential);
+        rememberSecret(credential, dialog.getPlaintextSecret());
+        if (credential.isDefault) credentials.forEach(otherCredential -> { if (otherCredential != credential) otherCredential.isDefault = false; });
+        currentPage = credentialIndex / PAGE_SIZE;
         refreshPage();
-        credentialsTable.setRowSelectionInterval(credIdx % PAGE_SIZE, credIdx % PAGE_SIZE);
+        credentialsTable.setRowSelectionInterval(credentialIndex % PAGE_SIZE, credentialIndex % PAGE_SIZE);
+    }
+
+    /**
+     * Keeps a secret typed in the credential dialog until the settings are applied. A blank secret keeps the
+     * stored secret, as {@link VaultCredentialManager#storeSecretById} does.
+     *
+     * @param credential the credential the secret belongs to, with its authentication type and username
+     * @param secret     the password, session ID, or API access token typed in the dialog
+     */
+    private void rememberSecret(SavedCredential credential, String secret) {
+        if (secret == null || secret.isEmpty()) {
+            return;
+        }
+        pendingSecrets.put(credential.id, new PendingSecret(credential.authenticationType, credential.username, secret));
+    }
+
+    /**
+     * Finds the secret typed earlier for a credential and not yet stored, so editing the credential again
+     * shows it instead of the stored one.
+     *
+     * @param credential the credential to edit
+     * @return the unsaved secret, or null if there is none for the credential's authentication type
+     */
+    private String unsavedSecretFor(SavedCredential credential) {
+        PendingSecret pendingSecret = pendingSecrets.get(credential.id);
+        if (pendingSecret == null || pendingSecret.authenticationType() != credential.authenticationType) {
+            return null;
+        }
+        return pendingSecret.secret();
     }
 
     /**
@@ -294,20 +372,22 @@ public class AppSettingsControl {
      */
     private int indexOfCredentialByLabel(String label, SavedCredential exclude) {
         for (int i = 0; i < credentials.size(); i++) {
-            SavedCredential c = credentials.get(i);
-            if (c != exclude && label.equalsIgnoreCase(c.label)) return i;
+            SavedCredential credential = credentials.get(i);
+            if (credential != exclude && label.equalsIgnoreCase(credential.label)) return i;
         }
         return -1;
     }
 
     /**
-     * Handles the action of removing a credential.
+     * Handles the action of removing a credential. The credential's stored secret is deleted only when
+     * the settings are applied, so Cancel restores the credential together with its secret.
      */
     private void onRemoveCredential() {
         int tableRow = credentialsTable.getSelectedRow();
         if (tableRow < 0) return;
-        SavedCredential cred = credentials.remove(credIdx(credentialsTable.convertRowIndexToModel(tableRow)));
-        VaultCredentialManager.deleteCredentialById(cred.id);
+        SavedCredential credential = credentials.remove(toCredentialIndex(credentialsTable.convertRowIndexToModel(tableRow)));
+        pendingSecretDeletionIds.add(credential.id);
+        pendingSecrets.remove(credential.id);
         int totalPages = Math.max(1, (int) Math.ceil((double) credentials.size() / PAGE_SIZE));
         if (currentPage >= totalPages) currentPage = totalPages - 1;
         refreshPage();
@@ -319,8 +399,8 @@ public class AppSettingsControl {
     private void onSetDefault() {
         int tableRow = credentialsTable.getSelectedRow();
         if (tableRow < 0) return;
-        int target = credIdx(credentialsTable.convertRowIndexToModel(tableRow));
-        for (int i = 0; i < credentials.size(); i++) credentials.get(i).isDefault = (i == target);
+        int defaultIndex = toCredentialIndex(credentialsTable.convertRowIndexToModel(tableRow));
+        for (int i = 0; i < credentials.size(); i++) credentials.get(i).isDefault = (i == defaultIndex);
         refreshPage();
     }
 
@@ -330,7 +410,7 @@ public class AppSettingsControl {
      * @param tableRow The table row index.
      * @return The actual credential index.
      */
-    private int credIdx(int tableRow) {
+    private int toCredentialIndex(int tableRow) {
         return currentPage * PAGE_SIZE + tableRow;
     }
 
@@ -350,13 +430,13 @@ public class AppSettingsControl {
      * Updates the state and visibility of the pagination controls.
      */
     private void updatePageControls() {
-        if (prevPageButton == null) return;
+        if (previousPageButton == null) return;
         boolean hasPaging = credentials.size() > PAGE_SIZE;
         int totalPages = hasPaging ? (int) Math.ceil((double) credentials.size() / PAGE_SIZE) : 1;
-        prevPageButton.setEnabled(currentPage > 0);
+        previousPageButton.setEnabled(currentPage > 0);
         nextPageButton.setEnabled(currentPage < totalPages - 1);
         pageLabel.setText((currentPage + 1) + " / " + totalPages);
-        prevPageButton.setVisible(hasPaging);
+        previousPageButton.setVisible(hasPaging);
         nextPageButton.setVisible(hasPaging);
         pageLabel.setVisible(hasPaging);
     }
@@ -366,59 +446,37 @@ public class AppSettingsControl {
      */
     private void sortCredentials() {
         if (sortColumn < 0) return;
-        Comparator<SavedCredential> cmp = getColumnComparator(sortColumn);
-        credentials.sort(sortAscending ? cmp : cmp.reversed());
+        Comparator<SavedCredential> comparator = getColumnComparator(sortColumn);
+        credentials.sort(sortAscending ? comparator : comparator.reversed());
     }
 
     /**
      * Returns a comparator for the given column index.
      *
-     * @param col The column index.
+     * @param column The column index.
      * @return The comparator for the column.
      */
-    private Comparator<SavedCredential> getColumnComparator(int col) {
-        switch (col) {
-            case 0: return Comparator.comparing((SavedCredential c) -> !c.isDefault);
-            case 1: return Comparator.comparing((SavedCredential c) -> c.label != null ? c.label.toLowerCase() : "");
-            case 2: return Comparator.comparing((SavedCredential c) -> c.vaultDNS != null ? c.vaultDNS.toLowerCase() : "");
-            case 3: return Comparator.comparing((SavedCredential c) -> c.username != null ? c.username.toLowerCase() : "");
-            case 4: return Comparator.comparing((SavedCredential c) -> authTypeLabel(c.authenticationType).toLowerCase());
-            default: return Comparator.comparing((SavedCredential c) -> c.label != null ? c.label.toLowerCase() : "");
-        }
-    }
-
-    /**
-     * Refreshes all rows in the credentials table.
-     */
-    private void refreshAllRows() {
-        refreshPage();
-    }
-
-    /**
-     * Updates a specific row in the credentials table.
-     *
-     * @param credIdx The index of the credential.
-     * @param cred    The credential object.
-     */
-    private void updateRow(int credIdx, SavedCredential cred) {
-        int tableRow = credIdx - currentPage * PAGE_SIZE;
-        if (tableRow >= 0 && tableRow < tableModel.getRowCount()) {
-            tableModel.setValueAt(cred.isDefault, tableRow, 0);
-            tableModel.setValueAt(cred.label, tableRow, 1);
-            tableModel.setValueAt(cred.vaultDNS, tableRow, 2);
-            tableModel.setValueAt(cred.username, tableRow, 3);
-            tableModel.setValueAt(authTypeLabel(cred.authenticationType), tableRow, 4);
+    private Comparator<SavedCredential> getColumnComparator(int column) {
+        switch (column) {
+            case 0: return Comparator.comparing((SavedCredential credential) -> !credential.isDefault);
+            case 1: return Comparator.comparing((SavedCredential credential) -> credential.label != null ? credential.label.toLowerCase() : "");
+            case 2: return Comparator.comparing((SavedCredential credential) -> credential.vaultDNS != null ? credential.vaultDNS.toLowerCase() : "");
+            case 3: return Comparator.comparing((SavedCredential credential) -> credential.username != null ? credential.username.toLowerCase() : "");
+            case 4: return Comparator.comparing((SavedCredential credential) -> authTypeLabel(credential.authenticationType).toLowerCase());
+            case 5: return Comparator.comparing((SavedCredential credential) -> TokenExpirationCell.of(credential, LocalDate.now()).sortKey());
+            default: return Comparator.comparing((SavedCredential credential) -> credential.label != null ? credential.label.toLowerCase() : "");
         }
     }
 
     /**
      * Converts a credential object to an array of objects for the table row.
      *
-     * @param cred The credential object.
+     * @param credential The credential object.
      * @return The array of objects for the table row.
      */
-    private static Object[] toRow(SavedCredential cred) {
-        return new Object[]{cred.isDefault, cred.label, cred.vaultDNS, cred.username, authTypeLabel(cred.authenticationType)};
+    private static Object[] toRow(SavedCredential credential) {
+        return new Object[]{credential.isDefault, credential.label, credential.vaultDNS, credential.username,
+                authTypeLabel(credential.authenticationType), TokenExpirationCell.of(credential, LocalDate.now())};
     }
 
     /**
@@ -428,28 +486,83 @@ public class AppSettingsControl {
      * @return The label string.
      */
     private static String authTypeLabel(Vault.AuthenticationType type) {
-        return type == Vault.AuthenticationType.SESSION_ID ? "Session" : "Basic";
+        return (type != null ? type : Vault.AuthenticationType.BASIC).getDisplayName();
     }
 
     /**
-     * Gets the list of saved credentials.
+     * Gets copies of the saved credentials shown in the form, so the caller can store them without
+     * sharing objects that the form keeps editing.
      *
      * @return The list of saved credentials.
      */
     public List<SavedCredential> getSavedCredentials() {
-        return new ArrayList<>(credentials);
+        List<SavedCredential> copiedCredentials = new ArrayList<>(credentials.size());
+        for (SavedCredential credential : credentials) {
+            copiedCredentials.add(credential.copy());
+        }
+        return copiedCredentials;
     }
 
     /**
-     * Sets the list of saved credentials.
+     * Loads copies of the saved credentials into the form, so edits change the saved state only when
+     * applied. Discards the secret changes and deletions still pending from edits made before the reset.
      *
      * @param savedCredentials The list of saved credentials to set.
      */
     public void setSavedCredentials(List<SavedCredential> savedCredentials) {
         credentials.clear();
+        pendingSecretDeletionIds.clear();
+        pendingSecrets.clear();
         currentPage = 0;
-        credentials.addAll(savedCredentials);
+        for (SavedCredential credential : savedCredentials) {
+            credentials.add(credential.copy());
+        }
         refreshPage();
+    }
+
+    /**
+     * Tells whether secrets were typed in the credential dialog and not stored yet, which counts as a settings
+     * change even when no other credential field changed.
+     *
+     * @return true if there are secrets to store on apply
+     */
+    public boolean hasPendingSecrets() {
+        return !pendingSecrets.isEmpty();
+    }
+
+    /**
+     * Stores the secrets typed in the credential dialog since the form was loaded. Called when the settings are
+     * applied. Only the secrets of credentials that are still in the list are stored, and the password store is
+     * updated on a pooled thread.
+     */
+    public void storePendingSecrets() {
+        Map<String, PendingSecret> secretsToStore = new HashMap<>();
+        for (SavedCredential credential : credentials) {
+            PendingSecret pendingSecret = pendingSecrets.get(credential.id);
+            if (pendingSecret != null) secretsToStore.put(credential.id, pendingSecret);
+        }
+        pendingSecrets.clear();
+        if (secretsToStore.isEmpty()) return;
+        ApplicationManager.getApplication().executeOnPooledThread(() ->
+                secretsToStore.forEach((credentialId, pendingSecret) -> VaultCredentialManager.storeSecretById(
+                        credentialId, pendingSecret.authenticationType(), pendingSecret.username(), pendingSecret.secret())));
+    }
+
+    /**
+     * Deletes the stored secrets of the credentials removed or replaced since the form was loaded.
+     * Called when the settings are applied. Secrets of credentials that are still in the list are
+     * kept, and the password store is updated on a pooled thread.
+     */
+    public void deletePendingSecrets() {
+        List<String> credentialIdsToDelete = new ArrayList<>();
+        for (String credentialId : pendingSecretDeletionIds) {
+            boolean stillSaved = credentials.stream().anyMatch(credential -> credentialId.equals(credential.id));
+            if (!stillSaved) credentialIdsToDelete.add(credentialId);
+        }
+        pendingSecretDeletionIds.clear();
+        if (credentialIdsToDelete.isEmpty()) return;
+        ApplicationManager.getApplication().executeOnPooledThread(() ->
+                credentialIdsToDelete.forEach(VaultCredentialManager::deleteCredentialById));
     }
 
     /**
@@ -496,7 +609,7 @@ public class AppSettingsControl {
     public int getCsvMaxRows() {
         try {
             return Integer.parseInt(csvMaxRowsField.getText());
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException notANumber) {
             return 100;
         }
     }
@@ -510,12 +623,41 @@ public class AppSettingsControl {
         csvMaxRowsField.setText(String.valueOf(csvMaxRows));
     }
 
-    public boolean getOpenLogsInDesktop() {
+    /**
+     * Gets whether analyzed logs are opened automatically in the desktop application.
+     *
+     * @return true if logs open in the desktop application, false otherwise.
+     */
+    public boolean isOpenLogsInDesktop() {
         return openLogsInDesktopField.isSelected();
     }
 
+    /**
+     * Sets whether analyzed logs are opened automatically in the desktop application.
+     *
+     * @param openLogsInDesktop true to open logs in the desktop application, false otherwise.
+     */
     public void setOpenLogsInDesktop(boolean openLogsInDesktop) {
         this.openLogsInDesktopField.setSelected(openLogsInDesktop);
+    }
+
+    /**
+     * Gets the default VPK format selected for new packages.
+     *
+     * @return the selected default VPK format, Unordered if nothing is selected
+     */
+    public VpkBuildManifest.Format getDefaultVpkFormat() {
+        Object selected = defaultVpkFormatField.getSelectedItem();
+        return selected instanceof VpkBuildManifest.Format format ? format : VpkBuildManifest.Format.UNORDERED;
+    }
+
+    /**
+     * Selects the default VPK format for new packages.
+     *
+     * @param format the default VPK format to show; {@code null} shows Unordered
+     */
+    public void setDefaultVpkFormat(VpkBuildManifest.Format format) {
+        defaultVpkFormatField.setSelectedItem(format != null ? format : VpkBuildManifest.Format.UNORDERED);
     }
 
     /**
@@ -559,7 +701,7 @@ public class AppSettingsControl {
      *
      * @return true if auto-connect is enabled, false otherwise.
      */
-    public boolean getAutoConnectField() {
+    public boolean isAutoConnect() {
         return autoConnectField.isSelected();
     }
 
@@ -568,7 +710,7 @@ public class AppSettingsControl {
      *
      * @param autoConnect true to enable auto-connect, false otherwise.
      */
-    public void setAutoConnectField(boolean autoConnect) {
+    public void setAutoConnect(boolean autoConnect) {
         autoConnectField.setSelected(autoConnect);
     }
 
@@ -577,7 +719,7 @@ public class AppSettingsControl {
      *
      * @return true if all certificates are allowed, false otherwise.
      */
-    public boolean getAllowAllCertificates() {
+    public boolean isAllowAllCertificates() {
         return allowAllCertificatesField.isSelected();
     }
 
@@ -590,24 +732,36 @@ public class AppSettingsControl {
         allowAllCertificatesField.setSelected(allowAllCertificates);
     }
 
-    public boolean getEnableSdkInspections() {
+    /**
+     * Gets whether the Vault Java SDK code inspections checkbox is selected.
+     *
+     * @return true if the SDK inspections should be enabled, false otherwise.
+     */
+    public boolean isSdkInspectionsEnabled() {
         return enableSdkInspectionsField.isSelected();
     }
 
-    public void setEnableSdkInspections(boolean enabled) {
+    /**
+     * Sets the Vault Java SDK code inspections checkbox.
+     *
+     * @param enabled true to select the checkbox, false to clear it.
+     */
+    public void setSdkInspectionsEnabled(boolean enabled) {
         this.enableSdkInspectionsField.setSelected(enabled);
     }
 
     /**
-     * Gets the list of saved credentials.
+     * Gets the selected default authentication type.
      *
-     * @return The selected {@link Vault.AuthenticationType}.
+     * @return The selected {@link Vault.AuthenticationType}, BASIC if none is selected.
      */
     public Vault.AuthenticationType getAuthenticationType() {
         if (basicAuthField.isSelected()) {
             return Vault.AuthenticationType.BASIC;
         } else if (sessionIdField.isSelected()) {
             return Vault.AuthenticationType.SESSION_ID;
+        } else if (apiTokenField.isSelected()) {
+            return Vault.AuthenticationType.API_TOKEN;
         }
         return Vault.AuthenticationType.BASIC;
     }
@@ -622,6 +776,8 @@ public class AppSettingsControl {
             basicAuthField.setSelected(true);
         } else if (authenticationType == Vault.AuthenticationType.SESSION_ID) {
             sessionIdField.setSelected(true);
+        } else if (authenticationType == Vault.AuthenticationType.API_TOKEN) {
+            apiTokenField.setSelected(true);
         }
         changeAuthenticationType();
     }
@@ -633,7 +789,7 @@ public class AppSettingsControl {
         if (basicAuthField.isSelected()) {
             usernameField.setEnabled(true);
             usernameField.setVisible(true);
-        } else if (sessionIdField.isSelected()) {
+        } else if (sessionIdField.isSelected() || apiTokenField.isSelected()) {
             usernameField.setEnabled(false);
             usernameField.setText("");
             usernameField.setVisible(false);
@@ -664,8 +820,8 @@ public class AppSettingsControl {
      * @return the inspections subsection panel
      */
     private JPanel buildSdkInspectionsSection() {
-        JButton manageButton = new JButton("Configure");
-        manageButton.addActionListener(e -> {
+        JButton configureButton = new JButton("Configure");
+        configureButton.addActionListener(event -> {
             Project[] openProjects = ProjectManager.getInstance().getOpenProjects();
             Project project = openProjects.length > 0 ? openProjects[0] : null;
 
@@ -674,7 +830,7 @@ public class AppSettingsControl {
                     ApplicationManager.getApplication().invokeLater(() -> {
                         try {
                             configurable.selectInspectionTool("VaultSdkFileIo");
-                        } catch (Exception ex) {
+                        } catch (Exception ignored) {
 
                         }
                     }, com.intellij.openapi.application.ModalityState.any());
@@ -693,12 +849,16 @@ public class AppSettingsControl {
         JPanel section = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
         section.add(enableSdkInspectionsField);
         section.add(Box.createHorizontalStrut(12));
-        section.add(manageButton);
+        section.add(configureButton);
         return section;
     }
 
+    /**
+     * Read-only table model for the saved credentials table, with a Boolean "Default"
+     * column followed by text columns.
+     */
     private static class CredentialTableModel extends DefaultTableModel {
-        static final String[] COLUMNS = {"Default", "Label", "Vault DNS", "Username", "Auth Type"};
+        static final String[] COLUMNS = {"Default", "Label", "Vault DNS", "Username", "Auth Type", "Expires"};
 
         /**
          * Constructs a CredentialTableModel with default columns.
@@ -727,7 +887,122 @@ public class AppSettingsControl {
          */
         @Override
         public Class<?> getColumnClass(int columnIndex) {
-            return columnIndex == 0 ? Boolean.class : String.class;
+            if (columnIndex == 0) {
+                return Boolean.class;
+            }
+            return columnIndex == 5 ? TokenExpirationCell.class : String.class;
         }
+    }
+
+    /**
+     * The "Expires" cell of a saved credential: the API access token's expiration date with the time left, read
+     * from the saved credential without contacting Vault. Empty for credentials that do not hold a token.
+     *
+     * @param text      the text shown in the cell
+     * @param sortKey   orders tokens by expiration date, then tokens with an unknown date, then other credentials
+     * @param attention     how urgently the token needs renewing
+     * @param remainingTime the time left, such as {@code 12 days left}, shown in the tooltip; {@code null} when unknown
+     */
+    record TokenExpirationCell(String text, LocalDate sortKey, Attention attention, String remainingTime) {
+
+        /** How urgently a saved token needs renewing, which sets the cell's color. */
+        enum Attention {
+            /** No action needed, or the credential holds no token. */
+            NONE,
+            /** The token expires within the renewal window. */
+            RENEWAL_DUE,
+            /** The token has expired. */
+            EXPIRED
+        }
+
+        /**
+         * Describes the token expiration of a saved credential.
+         *
+         * @param credential the saved credential
+         * @param today      the current date
+         * @return the cell
+         */
+        static TokenExpirationCell of(SavedCredential credential, LocalDate today) {
+            if (credential.authenticationType != Vault.AuthenticationType.API_TOKEN) {
+                return new TokenExpirationCell("", LocalDate.MAX, Attention.NONE, null);
+            }
+            LocalDate expirationDate = ToolboxProject.parseSavedExpirationDate(credential);
+            if (expirationDate == null) {
+                return new TokenExpirationCell("Unknown", LocalDate.MAX.minusDays(1), Attention.NONE, null);
+            }
+            Attention attention = ApiAccessTokens.isExpired(expirationDate, today) ? Attention.EXPIRED
+                    : ApiAccessTokens.isRenewalDue(expirationDate, today) ? Attention.RENEWAL_DUE : Attention.NONE;
+            return new TokenExpirationCell(expirationDate.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)),
+                    expirationDate, attention, ApiAccessTokens.describeRemainingTime(expirationDate, today));
+        }
+
+        /**
+         * Returns the text shown in the cell, which the table also uses for copying and searching.
+         *
+         * @return the cell text
+         */
+        @Override
+        public String toString() {
+            return text;
+        }
+    }
+
+    /**
+     * Shows the "Expires" column in orange for tokens inside the renewal window, red for expired tokens, and gray
+     * for tokens with an unknown expiration date.
+     */
+    private static final class TokenExpirationRenderer extends DefaultTableCellRenderer {
+
+        /**
+         * Configures the cell's text, color, and tooltip.
+         *
+         * @param table      the table
+         * @param value      the {@link TokenExpirationCell}
+         * @param isSelected whether the row is selected
+         * @param hasFocus   whether the cell has focus
+         * @param row        the view row
+         * @param column     the view column
+         * @return the configured renderer
+         */
+        @Override
+        public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected, boolean hasFocus,
+                                                       int row, int column) {
+            super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+            setToolTipText(value instanceof TokenExpirationCell cell && cell.remainingTime() != null
+                    ? StringUtil.capitalize(cell.remainingTime()) : null);
+            if (!(value instanceof TokenExpirationCell cell) || isSelected) {
+                return this;
+            }
+            switch (cell.attention()) {
+                case EXPIRED -> {
+                    setForeground(JBColor.RED);
+                    setToolTipText(StringUtil.capitalize(cell.remainingTime())
+                            + ". Create a new one from the API Token sign-in tab.");
+                }
+                case RENEWAL_DUE -> {
+                    setForeground(JBColor.ORANGE);
+                    setToolTipText(StringUtil.capitalize(cell.remainingTime()) + ". Sign in to renew it.");
+                }
+                default -> {
+                    boolean unknown = "Unknown".equals(cell.text());
+                    setForeground(unknown ? JBColor.GRAY : table.getForeground());
+                    if (unknown) {
+                        setToolTipText("Edit the credential to add the expiration date from your Vault profile");
+                    }
+                }
+            }
+            return this;
+        }
+    }
+
+    /**
+     * A secret typed in the credential dialog and waiting for the settings to be applied, with what is needed to
+     * pick its password store slot.
+     *
+     * @param authenticationType the credential's authentication type when the secret was typed
+     * @param username           the credential's username when the secret was typed, used for basic authentication
+     * @param secret             the password, session ID, or API access token
+     */
+    private record PendingSecret(Vault.AuthenticationType authenticationType, String username, String secret) {
     }
 }

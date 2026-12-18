@@ -14,18 +14,22 @@ public class DocTypeMeta {
     private String name;
     private String label;
 
+    /** @return the document type API name */
     public String getName() {
         return name;
     }
 
+    /** @param name the document type API name */
     public void setName(String name) {
         this.name = name;
     }
 
+    /** @return the human-readable label, or {@code null} */
     public String getLabel() {
         return label;
     }
 
+    /** @param label the human-readable label, may be {@code null} */
     public void setLabel(String label) {
         this.label = label;
     }

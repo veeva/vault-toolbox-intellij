@@ -9,6 +9,7 @@ import icons.ToolboxIcons;
  */
 class LookupElementBuilderFactory {
 
+    /** Prevents instantiation of this static factory. */
     private LookupElementBuilderFactory() {
     }
 

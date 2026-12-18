@@ -39,6 +39,8 @@ public class BuildMetadataIndexTask extends ToolboxTask {
     private final boolean force;
 
     /**
+     * Creates a cancellable task that loads the Vault schema for the given project.
+     *
      * @param project the IntelliJ project, may be {@code null}
      * @param force   when {@code true}, ignores cache freshness and re-fetches from Vault
      */
@@ -47,6 +49,16 @@ public class BuildMetadataIndexTask extends ToolboxTask {
         this.force = force;
     }
 
+    /**
+     * Loads the metadata snapshot for the connected Vault. A cached snapshot on disk is published
+     * immediately as a warm start; when it is still fresh and the run is not forced, no network
+     * calls are made. Otherwise component types, objects, and picklists are fetched from Vault,
+     * published, and saved to disk. Stops without publishing if any fetch fails. The snapshot is
+     * stamped with the time the fetch began, so {@link MetadataService#isOutdated()} treats a
+     * fetch that overlapped a deploy as possibly missing what was deployed.
+     *
+     * @param indicator the progress indicator for the background task
+     */
     @Override
     public void run(@NotNull ProgressIndicator indicator) {
         if (toolboxProject == null || !toolboxProject.isConnected()) {
@@ -65,10 +77,9 @@ public class BuildMetadataIndexTask extends ToolboxTask {
         service.beginLoad(vaultId);
 
         indicator.setIndeterminate(true);
-        indicator.setText("Loading Vault schema...");
+        indicator.setText("Loading Vault schema");
 
         try {
-            // Warm-start from disk; publish a stale cache immediately, then refresh below.
             VaultMetadata cached = service.loadFromDisk(vaultId);
             if (cached != null) {
                 service.publish(cached);
@@ -77,38 +88,48 @@ public class BuildMetadataIndexTask extends ToolboxTask {
                 }
             }
 
+            long fetchStartedEpochMillis = System.currentTimeMillis();
             VaultMetadata metadata = new VaultMetadata();
             metadata.setVaultId(vaultId);
             metadata.setVaultDns(toolboxProject.getVaultDNS());
 
             indicator.checkCanceled();
-            indicator.setText("Loading component types...");
+            indicator.setText("Loading component types");
             if (!loadComponentTypes(metadata)) {
                 return;
             }
 
             indicator.checkCanceled();
-            indicator.setText("Loading objects...");
+            indicator.setText("Loading objects");
             if (!loadObjects(metadata)) {
                 return;
             }
 
             indicator.checkCanceled();
-            indicator.setText("Loading picklists...");
+            indicator.setText("Loading picklists");
             if (!loadPicklists(metadata)) {
                 return;
             }
 
-            metadata.setFetchedEpochMillis(System.currentTimeMillis());
-            service.publish(metadata);
-            service.saveToDisk(metadata);
-        } catch (com.intellij.openapi.progress.ProcessCanceledException e) {
-            throw e;
-        } catch (Exception e) {
-            logger.warn("Failed to build Vault metadata index", e);
+            metadata.setFetchedEpochMillis(fetchStartedEpochMillis);
+            if (service.publish(metadata)) {
+                service.saveToDisk(metadata);
+            }
+        } catch (com.intellij.openapi.progress.ProcessCanceledException cancellation) {
+            throw cancellation;
+        } catch (Exception loadFailure) {
+            logger.warn("Failed to build Vault metadata index", loadFailure);
         }
     }
 
+    /**
+     * Fetches all MDL component types from Vault and adds them to the snapshot. When the bulk
+     * response already includes a type's attributes, they are stored and the type is marked as
+     * having its attributes loaded.
+     *
+     * @param metadata the snapshot to add component types to
+     * @return {@code false} when the Vault call failed, {@code true} otherwise
+     */
     private boolean loadComponentTypes(VaultMetadata metadata) {
         MetaDataComponentTypeBulkResponse response = toolboxProject.getVaultClient()
                 .newRequest(MetaDataRequest.class)
@@ -127,7 +148,6 @@ public class BuildMetadataIndexTask extends ToolboxTask {
             ComponentTypeMeta meta = new ComponentTypeMeta();
             meta.setName(type.getName());
             meta.setLabel(type.getLabel());
-            // The bulk call may already include attributes; if so, treat the type as loaded.
             List<ComponentType.Attribute> attributes = type.getAttributes();
             if (attributes != null && !attributes.isEmpty()) {
                 LinkedHashMap<String, AttributeMeta> attributeMap = new LinkedHashMap<>();
@@ -149,6 +169,12 @@ public class BuildMetadataIndexTask extends ToolboxTask {
         return true;
     }
 
+    /**
+     * Fetches the names and labels of all Vault objects and adds them to the snapshot.
+     *
+     * @param metadata the snapshot to add objects to
+     * @return {@code false} when the Vault call failed, {@code true} otherwise
+     */
     private boolean loadObjects(VaultMetadata metadata) {
         MetaDataObjectBulkResponse response = toolboxProject.getVaultClient()
                 .newRequest(MetaDataRequest.class)
@@ -172,6 +198,12 @@ public class BuildMetadataIndexTask extends ToolboxTask {
         return true;
     }
 
+    /**
+     * Fetches the names and labels of all Vault picklists and adds them to the snapshot.
+     *
+     * @param metadata the snapshot to add picklists to
+     * @return {@code false} when the Vault call failed, {@code true} otherwise
+     */
     private boolean loadPicklists(VaultMetadata metadata) {
         PicklistResponse response = toolboxProject.getVaultClient()
                 .newRequest(PicklistRequest.class)
@@ -196,6 +228,9 @@ public class BuildMetadataIndexTask extends ToolboxTask {
     }
 
     /**
+     * Checks whether a VAPIL response is missing or failed.
+     *
+     * @param response the VAPIL response to check, may be {@code null}
      * @return {@code true} when the response is missing or failed; also routes session-expiry
      * failures through the project's standard handler so the user is prompted to re-authenticate.
      */
@@ -210,9 +245,12 @@ public class BuildMetadataIndexTask extends ToolboxTask {
         return false;
     }
 
-    /** This task manages its own snapshot publication; suppress the base VFS refresh. */
+    /**
+     * This task manages its own snapshot publication, so the base VFS refresh is suppressed.
+     * Intentionally does not call {@code super.onFinished()} because no files change during a
+     * schema load.
+     */
     @Override
     public void onFinished() {
-        // Intentionally does not call super.onFinished(): no files change during a schema load.
     }
 }

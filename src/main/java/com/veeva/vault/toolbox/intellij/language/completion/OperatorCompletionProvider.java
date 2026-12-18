@@ -14,6 +14,7 @@ import java.util.List;
 class OperatorCompletionProvider extends CompletionProvider<CompletionParameters> {
     private static final List<String> OPERATORS = List.of("IF NOT EXISTS", "IF EXISTS");
 
+    /** Adds each existence-check operator as a case-insensitive suggestion. */
     @Override
     protected void addCompletions(
             @NotNull CompletionParameters completionParameters,

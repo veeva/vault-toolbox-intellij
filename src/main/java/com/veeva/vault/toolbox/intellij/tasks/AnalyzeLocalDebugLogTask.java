@@ -59,8 +59,8 @@ public class AnalyzeLocalDebugLogTask extends ToolboxTask {
             debugLog.analyze(logFiles, outputFile);
 
             openInDesktop(outputFile);
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        } catch (Exception exception) {
+            logger.error(exception.getMessage(), exception);
         }
     }
 
@@ -73,8 +73,8 @@ public class AnalyzeLocalDebugLogTask extends ToolboxTask {
     public void onSuccess() {
         super.onSuccess();
         if (outputFile != null) {
-            VirtualFile vFile = VfsUtil.findFileByIoFile(outputFile, true);
-            selectInProjectView(vFile);
+            VirtualFile outputVirtualFile = VfsUtil.findFileByIoFile(outputFile, true);
+            selectInProjectView(outputVirtualFile);
 
             com.veeva.vault.toolbox.intellij.settings.AppSettings.AppState state = com.veeva.vault.toolbox.intellij.settings.AppSettings.getInstance().getState();
             if (state == null || !state.openLogsInDesktop) {
@@ -101,8 +101,8 @@ public class AnalyzeLocalDebugLogTask extends ToolboxTask {
         }
         try {
             Desktop.getDesktop().open(file);
-        } catch (Exception ex) {
-            logger.error("Failed to open CSV file: " + ex.getMessage(), ex);
+        } catch (Exception openFailure) {
+            logger.error("Failed to open CSV file: " + openFailure.getMessage(), openFailure);
         }
     }
 }

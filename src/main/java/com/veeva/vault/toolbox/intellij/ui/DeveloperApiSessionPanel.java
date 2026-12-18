@@ -7,7 +7,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.ModalityState;
-import com.intellij.openapi.ui.Messages;
+import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.wm.ToolWindow;
@@ -21,7 +21,6 @@ import com.veeva.vault.toolbox.intellij.tasks.DownloadApiLogTask;
 import com.veeva.vault.toolbox.core.models.SdkApiSession;
 import com.veeva.vault.toolbox.intellij.ui.fileviewer.FileViewerDialog;
 import org.apache.commons.io.FileUtils;
-import org.jdesktop.swingx.JXTable;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -60,13 +59,18 @@ public class DeveloperApiSessionPanel extends AbstractDeveloperSessionPanel<SdkA
         setupIconRenderer();
 
         MouseAdapter localMouseAdapter = new MouseAdapter() {
+            /**
+             * Opens or locates the session file when the user clicks a View or Locate cell.
+             *
+             * @param event the mouse event
+             */
             @Override
-            public void mouseClicked(MouseEvent e) {
-                int row = sessionTable.rowAtPoint(e.getPoint());
-                int col = sessionTable.columnAtPoint(e.getPoint());
+            public void mouseClicked(MouseEvent event) {
+                int row = sessionTable.rowAtPoint(event.getPoint());
+                int column = sessionTable.columnAtPoint(event.getPoint());
 
-                if (row >= 0 && col >= 0) {
-                    String colName = sessionTable.getColumnName(col);
+                if (row >= 0 && column >= 0) {
+                    String columnName = sessionTable.getColumnName(column);
                     DeveloperLogItem<SdkApiSession> item = allItems.get(sessionTable.convertRowIndexToModel(row));
 
                     if (item.isLocal()) {
@@ -74,18 +78,18 @@ public class DeveloperApiSessionPanel extends AbstractDeveloperSessionPanel<SdkA
                         File dateDir = new File(vaultLogsDir, item.getItem().getLogDate());
 
                         if (dateDir.exists()) {
-                            boolean isActionIcon = "View".equals(colName) || "Locate".equals(colName);
+                            boolean isActionIcon = "View".equals(columnName) || "Locate".equals(columnName);
 
-                            if ((isActionIcon && e.getClickCount() == 1) || (!isActionIcon && e.getClickCount() == 2)) {
-                                if ("Locate".equals(colName)) {
-                                    VirtualFile vFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(dateDir);
-                                    if (vFile != null) {
+                            if ((isActionIcon && event.getClickCount() == 1) || (!isActionIcon && event.getClickCount() == 2)) {
+                                if ("Locate".equals(columnName)) {
+                                    VirtualFile virtualFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(dateDir);
+                                    if (virtualFile != null) {
                                         ApplicationManager.getApplication().invokeLater(() -> {
                                             ToolWindow projectViewToolWindow = ToolWindowManager.getInstance(toolboxProject.getProject())
                                                     .getToolWindow(ToolWindowId.PROJECT_VIEW);
 
                                             if (projectViewToolWindow != null) {
-                                                Runnable selectFile = () -> ProjectView.getInstance(toolboxProject.getProject()).select(null, vFile, false);
+                                                Runnable selectFile = () -> ProjectView.getInstance(toolboxProject.getProject()).select(null, virtualFile, false);
 
                                                 if (!projectViewToolWindow.isVisible()) {
                                                     projectViewToolWindow.show(selectFile);
@@ -104,14 +108,19 @@ public class DeveloperApiSessionPanel extends AbstractDeveloperSessionPanel<SdkA
                 }
             }
 
+            /**
+             * Shows a hand cursor over the clickable View and Locate cells.
+             *
+             * @param event the mouse event
+             */
             @Override
-            public void mouseMoved(MouseEvent e) {
-                int row = sessionTable.rowAtPoint(e.getPoint());
-                int col = sessionTable.columnAtPoint(e.getPoint());
-                if (row >= 0 && col >= 0) {
-                    String colName = sessionTable.getColumnName(col);
-                    if ("View".equals(colName) || "Locate".equals(colName)) {
-                        Object value = sessionTable.getValueAt(row, col);
+            public void mouseMoved(MouseEvent event) {
+                int row = sessionTable.rowAtPoint(event.getPoint());
+                int column = sessionTable.columnAtPoint(event.getPoint());
+                if (row >= 0 && column >= 0) {
+                    String columnName = sessionTable.getColumnName(column);
+                    if ("View".equals(columnName) || "Locate".equals(columnName)) {
+                        Object value = sessionTable.getValueAt(row, column);
                         if (value != null) {
                             sessionTable.setCursor(new Cursor(Cursor.HAND_CURSOR));
                             return;
@@ -132,32 +141,42 @@ public class DeveloperApiSessionPanel extends AbstractDeveloperSessionPanel<SdkA
     private void setupIconRenderer() {
         TableCellRenderer defaultIconRenderer = sessionTable.getDefaultRenderer(Icon.class);
 
-        TableCellRenderer clickableIconRenderer = (tbl, value, isSelected, hasFocus, row, column) -> {
-            Component c = defaultIconRenderer.getTableCellRendererComponent(tbl, value, isSelected, hasFocus, row, column);
-            if (c instanceof JComponent) {
-                String colName = sessionTable.getColumnName(column);
+        TableCellRenderer clickableIconRenderer = (table, value, isSelected, hasFocus, row, column) -> {
+            Component component = defaultIconRenderer.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+            if (component instanceof JComponent) {
+                String columnName = sessionTable.getColumnName(column);
                 if (value != null) {
-                    if ("View".equals(colName)) {
-                        ((JComponent) c).setToolTipText("Open in File Viewer");
-                    } else if ("Locate".equals(colName)) {
-                        ((JComponent) c).setToolTipText("Locate in Project Tree");
+                    if ("View".equals(columnName)) {
+                        ((JComponent) component).setToolTipText("Open in File Viewer");
+                    } else if ("Locate".equals(columnName)) {
+                        ((JComponent) component).setToolTipText("Locate in Project Tree");
                     }
                 } else {
-                    ((JComponent) c).setToolTipText(null);
+                    ((JComponent) component).setToolTipText(null);
                 }
             }
-            return c;
+            return component;
         };
 
         sessionTable.getColumnModel().getColumn(2).setCellRenderer(clickableIconRenderer);
         sessionTable.getColumnModel().getColumn(3).setCellRenderer(clickableIconRenderer);
     }
 
+    /**
+     * Names the logs subdirectory that holds API usage logs.
+     *
+     * @return {@code api}
+     */
     @Override
     protected String getLogTypeSubdir() {
         return "api";
     }
 
+    /**
+     * Lists the table's column names.
+     *
+     * @return the column names, in display order
+     */
     @Override
     protected String[] getColumnNames() {
         return new String[]{"Select", "API Date", "View", "Locate"};
@@ -188,46 +207,76 @@ public class DeveloperApiSessionPanel extends AbstractDeveloperSessionPanel<SdkA
         DefaultActionGroup actionGroup = new DefaultActionGroup();
 
         actionGroup.add(new AnAction("Download Log", "Download API usage logs for selected dates", AllIcons.Actions.Download) {
+            /**
+             * Downloads the selected logs from Vault.
+             *
+             * @param event the action event
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 downloadSelectedLogs();
             }
 
+            /**
+             * Enables the action when a selected log is in Vault and not yet downloaded.
+             *
+             * @param event the action event
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent event) {
                 List<DeveloperLogItem<SdkApiSession>> selected = getSelectedItems();
                 boolean canDownload = selected.stream().anyMatch(item -> item.isInVault() && !item.isLocal());
-                e.getPresentation().setEnabled(!selected.isEmpty() && canDownload);
+                event.getPresentation().setEnabled(!selected.isEmpty() && canDownload);
             }
         });
 
         actionGroup.addSeparator();
 
         actionGroup.add(new AnAction("Analyze Logs", "Analyze selected downloaded logs", AllIcons.Actions.IntentionBulb) {
+            /**
+             * Analyzes the selected downloaded logs.
+             *
+             * @param event the action event
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 analyzeSelectedLogs();
             }
 
+            /**
+             * Enables the action when every selected log has been downloaded.
+             *
+             * @param event the action event
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent event) {
                 List<DeveloperLogItem<SdkApiSession>> selected = getSelectedItems();
                 boolean allLocal = selected.stream().allMatch(DeveloperLogItem::isLocal);
-                e.getPresentation().setEnabled(!selected.isEmpty() && allLocal);
+                event.getPresentation().setEnabled(!selected.isEmpty() && allLocal);
             }
         });
 
         actionGroup.add(new AnAction("Clear Local Files", "Delete selected session files from local drive", AllIcons.Actions.Cancel) {
+            /**
+             * Deletes the downloaded files of the selected logs.
+             *
+             * @param event the action event
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 deleteSelectedLocalSessions();
             }
 
+            /**
+             * Enables the action when a selected log has been downloaded.
+             *
+             * @param event the action event
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent event) {
                 List<DeveloperLogItem<SdkApiSession>> selected = getSelectedItems();
                 boolean anyLocal = selected.stream().anyMatch(DeveloperLogItem::isLocal);
-                e.getPresentation().setEnabled(!selected.isEmpty() && anyLocal);
+                event.getPresentation().setEnabled(!selected.isEmpty() && anyLocal);
             }
         });
 
@@ -238,8 +287,13 @@ public class DeveloperApiSessionPanel extends AbstractDeveloperSessionPanel<SdkA
         actionGroup.addSeparator();
 
         actionGroup.add(new AnAction("Refresh", "Refresh list", AllIcons.Actions.Refresh) {
+            /**
+             * Reloads the list of logs.
+             *
+             * @param event the action event
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 loadData();
             }
         });
@@ -248,71 +302,72 @@ public class DeveloperApiSessionPanel extends AbstractDeveloperSessionPanel<SdkA
     }
 
     /**
-     * Loads the data to be displayed in the panel.
+     * Loads the downloaded logs from disk and, when the selected Vault is the connected one, adds the last
+     * 30 days of logs available in Vault, then shows them newest first. Runs in the background; a newer load
+     * replaces this one's results, and a failed or canceled load keeps the rows already shown.
      */
     @Override
     public void loadData() {
-        new Thread(() -> {
-            try {
-                String selectedVaultId = getSelectedVaultId();
-                Map<String, DeveloperLogItem<SdkApiSession>> itemMap = new HashMap<>();
-                File vaultLogsDir = new File(toolboxProject.getLogsDirectory(), "/api/" + selectedVaultId);
+        int generation = startLoad();
+        String selectedVaultId = getSelectedVaultId();
+        boolean onConnectedVault = isOnConnectedVault();
+        List<DeveloperLogItem<SdkApiSession>> newItems = new ArrayList<>();
+        boolean[] loadCompleted = {false};
 
-                if (vaultLogsDir.exists()) {
-                    try {
-                        List<File> jsonFiles = FileIO.getFiles(vaultLogsDir, ".json");
+        runInBackground("Loading API usage logs", indicator -> {
+            Map<String, DeveloperLogItem<SdkApiSession>> itemMap = new HashMap<>();
+            File vaultLogsDir = new File(toolboxProject.getLogsDirectory(), "/api/" + selectedVaultId);
 
-                        if (jsonFiles != null) {
-                            ObjectMapper mapper = new ObjectMapper();
-                            for (File jsonFile : jsonFiles) {
-                                try {
-                                    SdkApiSession session = mapper.readValue(jsonFile, SdkApiSession.class);
-                                    session.setFileName(jsonFile.getParentFile().getName());
-                                    itemMap.put(session.getLogDate(), new DeveloperLogItem<>(session, false, true));
-                                } catch (Exception ex) {
-                                    logger.error("Error reading JSON file: " + jsonFile.getName(), ex);
-                                }
+            if (vaultLogsDir.exists()) {
+                try {
+                    List<File> jsonFiles = FileIO.getFiles(vaultLogsDir, ".json");
+
+                    if (jsonFiles != null) {
+                        ObjectMapper mapper = new ObjectMapper();
+                        for (File jsonFile : jsonFiles) {
+                            indicator.checkCanceled();
+                            try {
+                                SdkApiSession session = mapper.readValue(jsonFile, SdkApiSession.class);
+                                session.setFileName(jsonFile.getParentFile().getName());
+                                itemMap.put(session.getLogDate(), new DeveloperLogItem<>(session, false, true));
+                            } catch (Exception readFailure) {
+                                logger.error("Error reading JSON file: " + jsonFile.getName(), readFailure);
                             }
                         }
-                    } catch (Exception ex) {
-                        logger.error("Error listing JSON files", ex);
                     }
+                } catch (ProcessCanceledException cancellation) {
+                    throw cancellation;
+                } catch (Exception listingFailure) {
+                    logger.error("Error listing JSON files", listingFailure);
                 }
-
-                if (isOnConnectedVault()) {
-                    LocalDate today = LocalDate.now(ZoneId.of("UTC"));
-                    for (int i = 0; i < 30; i++) {
-                        String dateStr = DateTimeFormatter.ofPattern("yyyy-MM-dd").format(today.minusDays(i));
-
-                        if (itemMap.containsKey(dateStr)) {
-                            itemMap.get(dateStr).setInVault(true);
-                        } else {
-                            SdkApiSession vaultSession = new SdkApiSession();
-                            vaultSession.setLogDate(dateStr);
-                            itemMap.put(dateStr, new DeveloperLogItem<>(vaultSession, true, false));
-                        }
-                    }
-                }
-
-                List<DeveloperLogItem<SdkApiSession>> newItems = new ArrayList<>(itemMap.values());
-                newItems.sort((a, b) -> b.getItem().getLogDate().compareTo(a.getItem().getLogDate()));
-
-                SwingUtilities.invokeLater(() -> {
-                    allItems.clear();
-                    allItems.addAll(newItems);
-                    filterAndUpdateTable();
-
-                });
-
-            } catch (Exception e) {
-                logger.error("Error loading API Usage sessions", e);
-                SwingUtilities.invokeLater(() -> {
-                    filterAndUpdateTable();
-
-                    JOptionPane.showMessageDialog(this, "An error occurred while loading sessions.", "Error", JOptionPane.ERROR_MESSAGE);
-                });
             }
-        }).start();
+
+            if (onConnectedVault) {
+                LocalDate today = LocalDate.now(ZoneId.of("UTC"));
+                for (int i = 0; i < 30; i++) {
+                    String dateString = DateTimeFormatter.ofPattern("yyyy-MM-dd").format(today.minusDays(i));
+
+                    if (itemMap.containsKey(dateString)) {
+                        itemMap.get(dateString).setInVault(true);
+                    } else {
+                        SdkApiSession vaultSession = new SdkApiSession();
+                        vaultSession.setLogDate(dateString);
+                        itemMap.put(dateString, new DeveloperLogItem<>(vaultSession, true, false));
+                    }
+                }
+            }
+
+            newItems.addAll(itemMap.values());
+            newItems.sort((first, second) -> second.getItem().getLogDate().compareTo(first.getItem().getLogDate()));
+            loadCompleted[0] = true;
+        }, () -> {
+            if (!isCurrentLoad(generation) || !loadCompleted[0]) {
+                return;
+            }
+            allItems.clear();
+            allItems.addAll(newItems);
+            filterAndUpdateTable();
+        });
     }
 
     /**
@@ -335,8 +390,12 @@ public class DeveloperApiSessionPanel extends AbstractDeveloperSessionPanel<SdkA
         }
 
         if (minDate != null && maxDate != null) {
+            String completedText = minDate.equals(maxDate)
+                    ? "API usage log for " + minDate + " downloaded"
+                    : "API usage logs from " + minDate + " to " + maxDate + " downloaded";
             DownloadApiLogTask task = new DownloadApiLogTask(toolboxProject.getProject(), minDate, maxDate, () -> {
-                SwingUtilities.invokeLater(this::loadData);
+                showStatus(completedText, true);
+                loadData();
             });
             task.queue();
         }
@@ -367,7 +426,7 @@ public class DeveloperApiSessionPanel extends AbstractDeveloperSessionPanel<SdkA
         }
 
         if (csvFiles.isEmpty()) {
-            Messages.showWarningDialog(toolboxProject.getProject(), "No CSV files found for the selected logs.", "Analysis Error");
+            showWarning("The selected logs have no downloaded CSV files to analyze. Download them first.");
             return;
         }
 
@@ -376,26 +435,33 @@ public class DeveloperApiSessionPanel extends AbstractDeveloperSessionPanel<SdkA
     }
 
     /**
-     * Deletes local log files for the selected sessions after user confirmation.
+     * Deletes the downloaded files of the selected logs after the user confirms, then reports how many were
+     * deleted, or which ones couldn't be.
      */
     private void deleteSelectedLocalSessions() {
-        List<DeveloperLogItem<SdkApiSession>> selectedSessions = getSelectedItems();
-        if (selectedSessions.isEmpty()) return;
+        List<DeveloperLogItem<SdkApiSession>> localLogs = new ArrayList<>();
+        for (DeveloperLogItem<SdkApiSession> item : getSelectedItems()) {
+            if (item.isLocal()) {
+                localLogs.add(item);
+            }
+        }
+        if (localLogs.isEmpty()) return;
 
-        int confirm = JOptionPane.showConfirmDialog(this, "Are you sure you want to delete local files for " + selectedSessions.size() + " session(s)?", "Confirm Local Delete", JOptionPane.YES_NO_OPTION);
-        if (confirm != JOptionPane.YES_OPTION) return;
+        if (!confirm("Delete Downloaded Files",
+                "Delete the downloaded files of " + countOf(localLogs.size(), "log") + "?", "Delete")) {
+            return;
+        }
 
         File vaultLogsDir = new File(toolboxProject.getLogsDirectory(), "/api/" + getSelectedVaultId());
-
-        for (DeveloperLogItem<SdkApiSession> item : selectedSessions) {
-            if (item.isLocal()) {
-                File dateDir = new File(vaultLogsDir, item.getItem().getLogDate());
-                if (dateDir.exists()) {
-                    try {
-                        FileUtils.deleteDirectory(dateDir);
-                    } catch (IOException e) {
-                        logger.error("Failed to delete log directory: {}", dateDir.getAbsolutePath(), e);
-                    }
+        List<String> failures = new ArrayList<>();
+        for (DeveloperLogItem<SdkApiSession> item : localLogs) {
+            File dateDir = new File(vaultLogsDir, item.getItem().getLogDate());
+            if (dateDir.exists()) {
+                try {
+                    FileUtils.deleteDirectory(dateDir);
+                } catch (IOException deleteFailure) {
+                    logger.error("Failed to delete log directory: {}", dateDir.getAbsolutePath(), deleteFailure);
+                    failures.add(item.getItem().getLogDate() + ": " + FailureText.of(deleteFailure));
                 }
             }
         }
@@ -408,7 +474,33 @@ public class DeveloperApiSessionPanel extends AbstractDeveloperSessionPanel<SdkA
         });
         toolboxProject.refresh();
 
-        JOptionPane.showMessageDialog(this, "Selected local files deleted.", "Info", JOptionPane.INFORMATION_MESSAGE);
+        if (failures.isEmpty()) {
+            showStatus("Downloaded files of " + countOf(localLogs.size(), "log") + " deleted", true);
+        } else {
+            showError("Couldn't delete the downloaded files of " + failures.size() + " of "
+                    + countOf(localLogs.size(), "log") + ":\n" + String.join("\n", failures));
+        }
         loadData();
+    }
+
+    /**
+     * Names this panel in dialog titles.
+     *
+     * @return "API Usage Log"
+     */
+    @Override
+    protected String getFeatureName() {
+        return "API Usage Log";
+    }
+
+    /**
+     * The text shown when the table has no logs, which happens for a Vault other than the connected one
+     * when none of its logs are downloaded.
+     *
+     * @return the empty table text, pointing to the ways logs get into this panel
+     */
+    @Override
+    protected String getEmptyTableText() {
+        return "No API usage logs. Connect to this Vault to download them, or use Import Logs";
     }
 }

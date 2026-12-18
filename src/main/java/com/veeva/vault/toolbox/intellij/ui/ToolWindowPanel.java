@@ -2,6 +2,7 @@ package com.veeva.vault.toolbox.intellij.ui;
 
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
+import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.options.ShowSettingsUtil;
 import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.project.Project;
@@ -33,24 +34,44 @@ final class ToolWindowPanel implements ToolWindowFactory, DumbAware {
 	private static class ClippingWrapper extends JPanel {
 		private final Component child;
 
+		/**
+		 * Wraps a component in a panel with no layout manager. Absolute positioning stops Swing from
+		 * squishing the child when the tool window gets smaller than the child's minimum size.
+		 *
+		 * @param child the component to wrap
+		 */
 		public ClippingWrapper(Component child) {
-			super(null); // Absolute positioning to disable automatic squishing
+			super(null);
 			this.child = child;
 			add(child);
 		}
 
+		/**
+		 * Sizes the child to fill this panel, but never below 400 by 240 pixels, so a smaller panel
+		 * clips the child instead of shrinking it.
+		 */
 		@Override
 		public void doLayout() {
-			int w = Math.max(getWidth(), 400);
-			int h = Math.max(getHeight(), 240);
-			child.setBounds(0, 0, w, h);
+			int childWidth = Math.max(getWidth(), 400);
+			int childHeight = Math.max(getHeight(), 240);
+			child.setBounds(0, 0, childWidth, childHeight);
 		}
 
+		/**
+		 * Reports a zero minimum size so the parent is free to shrink this panel.
+		 *
+		 * @return a zero-sized dimension
+		 */
 		@Override
 		public Dimension getMinimumSize() {
 			return new Dimension(0, 0);
 		}
 
+		/**
+		 * Reports the child's preferred size as this panel's preferred size.
+		 *
+		 * @return the preferred size of the wrapped child
+		 */
 		@Override
 		public Dimension getPreferredSize() {
 			return child.getPreferredSize();
@@ -86,12 +107,18 @@ final class ToolWindowPanel implements ToolWindowFactory, DumbAware {
 		toolWindow.getContentManager().addContent(content);
 
 		AnAction settingsAction = new AnAction("Settings", "Open Vault Toolbox Settings", ToolboxIcons.Gear) {
+			/**
+			 * Opens the Vault Toolbox page of the IDE settings dialog.
+			 *
+			 * @param event the action event
+			 */
 			@Override
-			public void actionPerformed(@NotNull AnActionEvent e) {
+			public void actionPerformed(@NotNull AnActionEvent event) {
 				ShowSettingsUtil.getInstance().showSettingsDialog(project, AppSettingsConfigurable.class);
 			}
 		};
 		toolWindow.setTitleActions(List.of(settingsAction));
+		toolWindow.setAdditionalGearActions(new DefaultActionGroup(ApiVersionActions.createGroup(), ApiTokenActions.createGroup()));
 	}
 
 	/**

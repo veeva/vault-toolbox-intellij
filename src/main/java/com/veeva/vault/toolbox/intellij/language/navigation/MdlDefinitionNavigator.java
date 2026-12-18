@@ -12,6 +12,7 @@ import org.jetbrains.annotations.Nullable;
  */
 public final class MdlDefinitionNavigator {
 
+    /** Prevents instantiation of this static helper. */
     private MdlDefinitionNavigator() {
     }
 
@@ -27,8 +28,8 @@ public final class MdlDefinitionNavigator {
         if (folder == null || sourceFile == null || name == null || name.isEmpty()) {
             return null;
         }
-        VirtualFile typeDir = sourceFile.getParent();
-        VirtualFile vaultRoot = typeDir != null ? typeDir.getParent() : null;
+        VirtualFile typeDirectory = sourceFile.getParent();
+        VirtualFile vaultRoot = typeDirectory != null ? typeDirectory.getParent() : null;
         if (vaultRoot == null) {
             return null;
         }
@@ -36,6 +37,12 @@ public final class MdlDefinitionNavigator {
         return target != null && target.exists() ? target : null;
     }
 
+    /**
+     * Maps a reference kind to the extraction folder that holds its definition files.
+     *
+     * @param kind the reference kind
+     * @return {@code Object} or {@code Picklist}, or {@code null} for kinds without their own files
+     */
     @Nullable
     public static String folderFor(RefKind kind) {
         switch (kind) {

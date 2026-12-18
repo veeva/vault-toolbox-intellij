@@ -1,6 +1,6 @@
 package com.veeva.vault.toolbox.intellij.tasks;
 
-import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ReadAction;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.project.Project;
 import com.intellij.psi.PsiFile;
@@ -36,7 +36,9 @@ public class DropSdkTask extends ToolboxTask {
 	}
 
 	/**
-	 * Removes the SDK source file from Vault in a read action and updates the project's tracked files on success.
+	 * Reads the class name, file name, content and path of the SDK source file in a non-blocking read
+	 * action that restarts if a write action starts, then removes the file from Vault outside it, so the
+	 * network call does not hold the read lock. Updates the project's tracked files on success.
 	 *
 	 * @param indicator the progress indicator for the background task
 	 */
@@ -49,30 +51,55 @@ public class DropSdkTask extends ToolboxTask {
 				message.showError();
 				return;
 			}
-			ApplicationManager.getApplication().runReadAction(() -> {
-				if (psiFile instanceof PsiJavaFile psiJavaFile) {
-					String className = psiJavaFile.getPackageName() + "." + psiJavaFile.getName().replace(".java", "");
-					vaultResponse = toolboxProject.getVaultClient().newRequest(SDKRequest.class)
-							.setBinaryFile(psiFile.getName(), psiFile.getText().getBytes(StandardCharsets.UTF_8))
-							.deleteSingleSourceCodeFile(className);
-					if (vaultResponse != null && vaultResponse.isFailure()) {
-						if (toolboxProject.handleSessionExpiration(vaultResponse)) {
-							vaultResponse = null;
-							return;
-						}
-					}
-					if (vaultResponse != null && !vaultResponse.isFailure()) {
-						toolboxProject.removeFile(psiFile.getVirtualFile().getPath());
-					}
-					if (vaultResponse != null) {
-						logger.debug("deployment results = " + vaultResponse.getResponseStatus());
-					}
+			DropTarget dropTarget = ReadAction.nonBlocking(this::readDropTarget).executeSynchronously();
+			if (dropTarget == null) {
+				return;
+			}
+			vaultResponse = toolboxProject.getVaultClient().newRequest(SDKRequest.class)
+					.setBinaryFile(dropTarget.fileName(), dropTarget.content())
+					.deleteSingleSourceCodeFile(dropTarget.className());
+			if (vaultResponse != null && vaultResponse.isFailure()) {
+				if (toolboxProject.handleSessionExpiration(vaultResponse)) {
+					vaultResponse = null;
+					return;
 				}
-			});
+			}
+			if (vaultResponse != null && !vaultResponse.isFailure()) {
+				toolboxProject.removeFile(dropTarget.path());
+			}
+			if (vaultResponse != null) {
+				logger.debug("deployment results = " + vaultResponse.getResponseStatus());
+			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
+	}
+
+	/**
+	 * Reads what the drop request needs from the PSI file. Must run inside a read action.
+	 *
+	 * @return the drop target, or {@code null} if the file is not a Java source file
+	 */
+	@Nullable
+	private DropTarget readDropTarget() {
+		if (!(psiFile instanceof PsiJavaFile psiJavaFile)) {
+			return null;
+		}
+		String className = psiJavaFile.getPackageName() + "." + psiJavaFile.getName().replace(".java", "");
+		return new DropTarget(className, psiFile.getName(),
+				psiFile.getText().getBytes(StandardCharsets.UTF_8), psiFile.getVirtualFile().getPath());
+	}
+
+	/**
+	 * The parts of the SDK source file that the drop request needs, captured inside a read action.
+	 *
+	 * @param className the fully qualified class name of the source file in Vault
+	 * @param fileName  the name of the source file
+	 * @param content   the source file content, encoded as UTF-8
+	 * @param path      the local path of the source file, used to stop tracking it
+	 */
+	private record DropTarget(String className, String fileName, byte[] content, String path) {
 	}
 
 	/**
@@ -88,8 +115,8 @@ public class DropSdkTask extends ToolboxTask {
 				Deploy.showResults(vaultResponse, message);
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 }

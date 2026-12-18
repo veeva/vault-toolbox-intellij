@@ -1,5 +1,6 @@
 package com.veeva.vault.toolbox.intellij.services;
 
+import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.veeva.vault.toolbox.intellij.project.ToolboxProject;
 
@@ -13,6 +14,9 @@ public final class Sdk {
 
 	private static final String SDK_SOURCE_ROOT_SUFFIX = "/src/main/java/com/veeva/vault/custom";
 
+	/**
+	 * Prevents instantiation of this static utility class.
+	 */
 	private Sdk() {
 	}
 
@@ -29,14 +33,25 @@ public final class Sdk {
 	 */
 	public static List<VirtualFile> getSdkFolders(ToolboxProject toolboxProject, VirtualFile parent) {
 		List<VirtualFile> results = new ArrayList<>();
-		String vpkPath = toolboxProject.getVpkDirectory().getPath();
+		String vpkPath = FileUtil.toSystemIndependentName(toolboxProject.getVpkDirectory().getPath());
 		collectSdkFolders(parent, vpkPath, results);
 		return results;
 	}
 
+	/**
+	 * Walks the file tree below {@code parent} and adds the module folder of every SDK source root found
+	 * outside the VPK directory. Paths are compared in system-independent form, because
+	 * {@link VirtualFile#getPath()} always uses forward slashes while {@link java.io.File#getPath()} uses
+	 * backslashes on Windows.
+	 *
+	 * @param parent  the directory to search
+	 * @param vpkPath the system-independent path of the project's VPK directory
+	 * @param results the list that receives the SDK module folders
+	 */
 	private static void collectSdkFolders(VirtualFile parent, String vpkPath, List<VirtualFile> results) {
-		boolean isVpkFolder = parent.getPath().contains(vpkPath);
-		boolean isCodeFolder = parent.getPath().endsWith(SDK_SOURCE_ROOT_SUFFIX);
+		String parentPath = FileUtil.toSystemIndependentName(parent.getPath());
+		boolean isVpkFolder = parentPath.contains(vpkPath);
+		boolean isCodeFolder = parentPath.endsWith(SDK_SOURCE_ROOT_SUFFIX);
 
 		if (isCodeFolder && !isVpkFolder) {
 			results.add(parent.getParent());

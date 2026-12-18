@@ -27,10 +27,19 @@ public class VaultSdkNetworkInspection extends AbstractBaseJavaLocalInspectionTo
             "java.lang.ProcessBuilder"
     );
 
+    /**
+     * Builds a visitor that reports imports and instantiations of socket, HTTP connection and {@code ProcessBuilder} classes, but only in projects with the Vault Java SDK on the
+     * classpath.
+     *
+     * @param holder     the collector that receives the reported problems
+     * @param isOnTheFly whether the inspection runs in the editor rather than in batch mode
+     * @return the Java element visitor
+     */
     @Override
     public @NotNull PsiElementVisitor buildVisitor(@NotNull ProblemsHolder holder, boolean isOnTheFly) {
         return new JavaElementVisitor() {
 
+            /** Reports imports of the forbidden network and process classes. */
             @Override
             public void visitImportStatement(@NotNull PsiImportStatement statement) {
                 if (!VaultSdkUtils.isVaultSdkProject(statement)) return;
@@ -44,15 +53,16 @@ public class VaultSdkNetworkInspection extends AbstractBaseJavaLocalInspectionTo
                 }
             }
 
+            /** Reports {@code new} expressions that instantiate a forbidden network or process class. */
             @Override
             public void visitNewExpression(@NotNull PsiNewExpression expression) {
                 if (!VaultSdkUtils.isVaultSdkProject(expression)) return;
-                PsiJavaCodeReferenceElement classRef = expression.getClassOrAnonymousClassReference();
-                if (classRef == null) return;
-                PsiElement resolved = classRef.resolve();
+                PsiJavaCodeReferenceElement classReference = expression.getClassOrAnonymousClassReference();
+                if (classReference == null) return;
+                PsiElement resolved = classReference.resolve();
                 if (resolved instanceof PsiClass psiClass) {
-                    String qName = psiClass.getQualifiedName();
-                    if (qName != null && FORBIDDEN_NET_CLASSES.contains(qName)) {
+                    String qualifiedName = psiClass.getQualifiedName();
+                    if (qualifiedName != null && FORBIDDEN_NET_CLASSES.contains(qualifiedName)) {
                         holder.registerProblem(expression, message(psiClass.getName()));
                     }
                 }

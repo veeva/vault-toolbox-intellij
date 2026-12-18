@@ -27,6 +27,7 @@ public class CsvDataViewerDialog extends DialogWrapper {
     /**
      * Initializes the CSV data viewer dialog.
      *
+     * @param project The project that owns the dialog.
      * @param csvFile The CSV file to display.
      */
     public CsvDataViewerDialog(Project project, File csvFile) {
@@ -37,11 +38,18 @@ public class CsvDataViewerDialog extends DialogWrapper {
         setTitle("CSV Data Viewer: " + csvFile.getName());
     }
 
+    /**
+     * Builds a read-only table from the CSV header and up to the configured maximum number of rows,
+     * with an error label if the file cannot be read and a note about the row limit.
+     *
+     * @return the panel holding the table and labels
+     */
     @Override
     protected @Nullable JComponent createCenterPanel() {
         JPanel panel = new JPanel(new BorderLayout());
-        
+
         DefaultTableModel model = new DefaultTableModel() {
+            /** Makes every cell read-only. */
             @Override
             public boolean isCellEditable(int row, int column) {
                 return false;
@@ -62,8 +70,8 @@ public class CsvDataViewerDialog extends DialogWrapper {
                     count++;
                 }
             }
-        } catch (Exception e) {
-            panel.add(new JBLabel("Error loading CSV: " + e.getMessage()), BorderLayout.NORTH);
+        } catch (Exception exception) {
+            panel.add(new JBLabel("Error loading CSV: " + exception.getMessage()), BorderLayout.NORTH);
         }
 
         JBTable table = new JBTable(model);

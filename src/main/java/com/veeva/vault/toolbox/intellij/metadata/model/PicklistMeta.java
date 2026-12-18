@@ -23,14 +23,17 @@ public class PicklistMeta {
         return name;
     }
 
+    /** @param name the picklist API name */
     public void setName(String name) {
         this.name = name;
     }
 
+    /** @return the human-readable label, or {@code null} */
     public String getLabel() {
         return label;
     }
 
+    /** @param label the human-readable label, may be {@code null} */
     public void setLabel(String label) {
         this.label = label;
     }
@@ -40,6 +43,7 @@ public class PicklistMeta {
         return valuesLoaded;
     }
 
+    /** @param valuesLoaded whether this picklist's values have been fetched and cached */
     public void setValuesLoaded(boolean valuesLoaded) {
         this.valuesLoaded = valuesLoaded;
     }
@@ -49,6 +53,7 @@ public class PicklistMeta {
         return valuesByName;
     }
 
+    /** @param valuesByName values keyed by value name; {@code null} is stored as an empty map */
     public void setValuesByName(Map<String, PicklistValueMeta> valuesByName) {
         this.valuesByName = valuesByName != null ? valuesByName : new LinkedHashMap<>();
     }

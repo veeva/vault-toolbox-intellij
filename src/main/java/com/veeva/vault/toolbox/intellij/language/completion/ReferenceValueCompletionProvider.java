@@ -1,6 +1,5 @@
 package com.veeva.vault.toolbox.intellij.language.completion;
 
-import com.intellij.codeInsight.completion.CompletionInitializationContext;
 import com.intellij.codeInsight.completion.CompletionParameters;
 import com.intellij.codeInsight.completion.CompletionProvider;
 import com.intellij.codeInsight.completion.CompletionResultSet;
@@ -28,6 +27,15 @@ import java.util.List;
  */
 class ReferenceValueCompletionProvider extends CompletionProvider<CompletionParameters> {
 
+    /**
+     * Adds the component names that fit the reference slot at the caret, matched against the
+     * text typed so far. Adds nothing when the slot is not a mapped reference or the metadata
+     * index is not ready.
+     *
+     * @param parameters        the completion parameters, giving the caret position
+     * @param processingContext the completion processing context (not used)
+     * @param resultSet         the result set that receives the suggestions
+     */
     @Override
     protected void addCompletions(
             @NotNull CompletionParameters parameters,
@@ -58,21 +66,48 @@ class ReferenceValueCompletionProvider extends CompletionProvider<CompletionPara
             return;
         }
 
-        // The position's text contains the synthetic completion identifier; strip it so the
-        // prefix matches what the user actually typed inside the quotes.
-        String prefix = position.getText().replace(CompletionInitializationContext.DUMMY_IDENTIFIER_TRIMMED, "");
+        String prefix = typedPrefix(parameters, position);
         CompletionResultSet result = resultSet.withPrefixMatcher(prefix);
         for (String name : names) {
             result.addElement(LookupElementBuilderFactory.create(name));
         }
     }
 
+    /**
+     * Returns the text the user typed between the start of the completion token and the caret.
+     * The token's text also holds the synthetic completion identifier and anything after the
+     * caret, so using the whole token as the prefix would make accepting a suggestion replace
+     * more than was typed, such as the opening quote.
+     *
+     * @param parameters the completion parameters, giving the caret offset
+     * @param position   the completion token
+     * @return the typed prefix, or an empty string when the caret lies outside the token
+     */
+    private static String typedPrefix(CompletionParameters parameters, PsiElement position) {
+        String tokenText = position.getText();
+        int prefixLength = parameters.getOffset() - position.getTextRange().getStartOffset();
+        if (prefixLength <= 0) {
+            return "";
+        }
+        return tokenText.substring(0, Math.min(prefixLength, tokenText.length()));
+    }
+
+    /**
+     * Returns the candidate names for a reference kind. Picklist names are qualified with
+     * {@code Picklist.} because MDL references picklists in that form, for example
+     * {@code picklist('Picklist.color__c')}.
+     *
+     * @param kind     the reference kind of the slot
+     * @param index    the ready metadata index
+     * @param service  the metadata service, used to lazily load object fields
+     * @param position the completion token
+     * @return the candidate names, or an empty list when there are none yet
+     */
     private Collection<String> namesFor(RefKind kind, MetadataIndex index, MetadataService service, PsiElement position) {
         switch (kind) {
             case OBJECT:
                 return index.objectNames();
             case PICKLIST:
-                // MDL references picklists in qualified form, e.g. picklist('Picklist.color__c').
                 return qualified("Picklist.", index.picklistNames());
             case COMPONENT_TYPE:
                 return index.componentTypeNames();
@@ -85,6 +120,13 @@ class ReferenceValueCompletionProvider extends CompletionProvider<CompletionPara
         }
     }
 
+    /**
+     * Prepends a prefix to every name.
+     *
+     * @param prefix the text to prepend, such as {@code Picklist.}
+     * @param names  the names to qualify
+     * @return a new list of prefixed names in the original order
+     */
     private Collection<String> qualified(String prefix, Collection<String> names) {
         List<String> result = new ArrayList<>(names.size());
         for (String name : names) {

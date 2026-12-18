@@ -1,8 +1,10 @@
 package com.veeva.vault.toolbox.intellij.tasks;
 
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.vfs.VfsUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.veeva.vault.toolbox.core.utils.FileIO;
@@ -76,14 +78,19 @@ public class ExtractMdlTask extends ToolboxTask {
             }
             deleteMissingFiles();
         }
-        catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        catch (ProcessCanceledException cancellation) {
+            throw cancellation;
+        }
+        catch (Exception extractFailure) {
+            logger.error(extractFailure.getMessage(), extractFailure);
             success = false;
         }
     }
 
     /**
-     * Removes local MDL files that were not found in the recent vault extraction.
+     * Removes local MDL files that were not found in the recent vault extraction. Both lists hold
+     * system-independent paths, so the comparison also holds on Windows, where
+     * {@link File#getAbsolutePath()} uses backslashes.
      */
     private void deleteMissingFiles() {
         for (String oldFile : oldFiles) {
@@ -98,13 +105,14 @@ public class ExtractMdlTask extends ToolboxTask {
     }
 
     /**
-     * Scans the extraction directory recursively to build a list of existing MDL files.
+     * Scans the extraction directory recursively to build a list of existing MDL files,
+     * stored as system-independent paths.
      *
      * @param virtualFile the directory or file to scan
      */
     private void loadOldFiles(VirtualFile virtualFile) {
         if (virtualFile.getPath().endsWith(".mdl")) {
-            oldFiles.add(virtualFile.getPath());
+            oldFiles.add(FileUtil.toSystemIndependentName(virtualFile.getPath()));
         }
         for (VirtualFile child : virtualFile.getChildren()) {
             loadOldFiles(child);
@@ -124,7 +132,7 @@ public class ExtractMdlTask extends ToolboxTask {
         String nextPage = null;
         do {
             indicator.checkCanceled();
-            indicator.setText("Extracting MDL components (Page " + page + ")...");
+            indicator.setText("Extracting MDL components (Page " + page + ")");
             
             try {
                 ComponentQueryResponse queryResponse;
@@ -173,9 +181,9 @@ public class ExtractMdlTask extends ToolboxTask {
 
                         File componentRecordFile = new File(componentTypeDirectory, componentType + "." + componentName + ".mdl");
                         FileUtils.writeStringToFile(componentRecordFile, mdlDefinition, "UTF-8");
-                        newFiles.add(componentRecordFile.getAbsolutePath());
-                    } catch (Exception e) {
-                        logger.error(e.getMessage(), e);
+                        newFiles.add(FileUtil.toSystemIndependentName(componentRecordFile.getAbsolutePath()));
+                    } catch (Exception writeFailure) {
+                        logger.error(writeFailure.getMessage(), writeFailure);
                     }
                 });
 
@@ -185,8 +193,8 @@ public class ExtractMdlTask extends ToolboxTask {
                 } else {
                     nextPage = null;
                 }
-            } catch (Exception e) {
-                logger.error(e.getMessage(), e);
+            } catch (Exception queryFailure) {
+                logger.error(queryFailure.getMessage(), queryFailure);
                 return false;
             }
         } while (nextPage != null);
@@ -217,8 +225,8 @@ public class ExtractMdlTask extends ToolboxTask {
                 });
             }
         }
-        catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        catch (Exception completionFailure) {
+            logger.error(completionFailure.getMessage(), completionFailure);
         }
     }
 }

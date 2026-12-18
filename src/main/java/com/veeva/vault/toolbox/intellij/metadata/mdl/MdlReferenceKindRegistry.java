@@ -35,6 +35,7 @@ public final class MdlReferenceKindRegistry {
             "field", RefKind.FIELD
     );
 
+    /** Prevents instantiation of this static registry. */
     private MdlReferenceKindRegistry() {
     }
 

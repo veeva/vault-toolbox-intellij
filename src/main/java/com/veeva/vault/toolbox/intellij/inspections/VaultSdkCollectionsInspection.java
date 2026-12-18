@@ -6,8 +6,8 @@ import com.intellij.codeInspection.ProblemDescriptor;
 import com.intellij.codeInspection.ProblemsHolder;
 import com.intellij.openapi.project.Project;
 import com.intellij.psi.*;
+import com.intellij.psi.codeStyle.JavaCodeStyleManager;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
 import java.util.Set;
@@ -45,15 +45,27 @@ public class VaultSdkCollectionsInspection extends AbstractBaseJavaLocalInspecti
             "java.util.LinkedHashSet", "VaultCollections.newSet()"
     );
 
+    /** Fully qualified name of the Vault Java SDK collector factory that replaces {@code Collectors}. */
+    private static final String VAULT_COLLECTORS_CLASS = "com.veeva.vault.sdk.api.core.VaultCollectors";
+
     private static final Map<String, String> COLLECTORS_REPLACEMENTS = Map.of(
             "toList", "VaultCollectors.toList()",
             "toSet", "VaultCollectors.toSet()"
     );
 
+    /**
+     * Builds a visitor that reports {@code Collectors} imports and calls and instantiations of standard collection classes, but only in projects with the Vault Java SDK on the
+     * classpath.
+     *
+     * @param holder     the collector that receives the reported problems
+     * @param isOnTheFly whether the inspection runs in the editor rather than in batch mode
+     * @return the Java element visitor
+     */
     @Override
     public @NotNull PsiElementVisitor buildVisitor(@NotNull ProblemsHolder holder, boolean isOnTheFly) {
         return new JavaElementVisitor() {
 
+            /** Reports imports of {@code java.util.stream.Collectors}. */
             @Override
             public void visitImportStatement(@NotNull PsiImportStatement statement) {
                 if (!VaultSdkUtils.isVaultSdkProject(statement)) return;
@@ -63,6 +75,7 @@ public class VaultSdkCollectionsInspection extends AbstractBaseJavaLocalInspecti
                 }
             }
 
+            /** Reports calls on {@code Collectors}, offering the {@code VaultCollectors} fix for {@code toList} and {@code toSet}. */
             @Override
             public void visitMethodCallExpression(@NotNull PsiMethodCallExpression expression) {
                 if (!VaultSdkUtils.isVaultSdkProject(expression)) return;
@@ -85,17 +98,18 @@ public class VaultSdkCollectionsInspection extends AbstractBaseJavaLocalInspecti
                 }
             }
 
+            /** Reports {@code new} expressions that instantiate a standard collection class, naming the {@code VaultCollections} replacement. */
             @Override
             public void visitNewExpression(@NotNull PsiNewExpression expression) {
                 if (!VaultSdkUtils.isVaultSdkProject(expression)) return;
-                PsiJavaCodeReferenceElement classRef = expression.getClassOrAnonymousClassReference();
-                if (classRef == null) return;
-                PsiElement resolved = classRef.resolve();
+                PsiJavaCodeReferenceElement classReference = expression.getClassOrAnonymousClassReference();
+                if (classReference == null) return;
+                PsiElement resolved = classReference.resolve();
                 if (!(resolved instanceof PsiClass psiClass)) return;
-                String qName = psiClass.getQualifiedName();
-                if (qName == null || !FORBIDDEN_COLLECTION_CLASSES.contains(qName)) return;
+                String qualifiedName = psiClass.getQualifiedName();
+                if (qualifiedName == null || !FORBIDDEN_COLLECTION_CLASSES.contains(qualifiedName)) return;
 
-                String replacement = COLLECTION_REPLACEMENTS.get(qName);
+                String replacement = COLLECTION_REPLACEMENTS.get(qualifiedName);
                 String message = replacement != null
                         ? "Vault Java SDK: new " + psiClass.getName() + "() is not permitted; use " + replacement
                         : "Vault Java SDK: new " + psiClass.getName() + "() is not permitted; use VaultCollections instead";
@@ -105,8 +119,9 @@ public class VaultSdkCollectionsInspection extends AbstractBaseJavaLocalInspecti
     }
 
     /**
-     * Quick-fix that replaces the {@code Collectors} qualifier with {@code VaultCollectors},
-     * e.g. {@code Collectors.toList()} becomes {@code VaultCollectors.toList()}.
+     * Quick-fix that rewrites a {@code Collectors} call as the matching {@code VaultCollectors}
+     * call, e.g. {@code Collectors.toList()} or a statically imported {@code toList()} becomes
+     * {@code VaultCollectors.toList()}, importing {@code VaultCollectors} when needed.
      */
     private static class ReplaceCollectorQualifierFix implements LocalQuickFix {
 
@@ -119,19 +134,22 @@ public class VaultSdkCollectionsInspection extends AbstractBaseJavaLocalInspecti
             this.replacement = replacement;
         }
 
+        /** Returns the quick-fix label naming the {@code VaultCollectors} replacement. */
         @Override
         public @NotNull String getName() {
             return "Replace with " + replacement;
         }
 
+        /** Returns the family name that groups all Vault Java SDK fixes. */
         @Override
         public @NotNull String getFamilyName() {
             return "Vault Java SDK";
         }
 
         /**
-         * Replaces the qualifier expression of the flagged method call with
-         * a {@code VaultCollectors} reference.
+         * Replaces the flagged call, qualified or statically imported, with a call on the fully
+         * qualified {@code VaultCollectors} class that keeps any explicit type arguments and the
+         * argument list, then shortens the class reference so an import is added.
          *
          * @param project    the current project
          * @param descriptor the problem descriptor identifying the flagged call expression
@@ -139,11 +157,18 @@ public class VaultSdkCollectionsInspection extends AbstractBaseJavaLocalInspecti
         @Override
         public void applyFix(@NotNull Project project, @NotNull ProblemDescriptor descriptor) {
             PsiElement element = descriptor.getPsiElement();
-            if (!(element instanceof PsiMethodCallExpression callExpr)) return;
-            @Nullable PsiExpression qualifier = callExpr.getMethodExpression().getQualifierExpression();
-            if (qualifier == null) return;
-            qualifier.replace(JavaPsiFacade.getElementFactory(project)
-                    .createExpressionFromText("VaultCollectors", element));
+            if (!(element instanceof PsiMethodCallExpression callExpression)) return;
+            PsiReferenceExpression methodExpression = callExpression.getMethodExpression();
+            String methodName = methodExpression.getReferenceName();
+            if (methodName == null) return;
+            PsiReferenceParameterList typeArguments = methodExpression.getParameterList();
+            String typeArgumentText = typeArguments != null ? typeArguments.getText() : "";
+            String replacementText = VAULT_COLLECTORS_CLASS + "." + typeArgumentText + methodName
+                    + callExpression.getArgumentList().getText();
+            PsiExpression replacementCall = JavaPsiFacade.getElementFactory(project)
+                    .createExpressionFromText(replacementText, callExpression);
+            PsiElement replaced = callExpression.replace(replacementCall);
+            JavaCodeStyleManager.getInstance(project).shortenClassReferences(replaced);
         }
     }
 }

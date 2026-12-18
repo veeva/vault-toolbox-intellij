@@ -6,6 +6,9 @@ import javax.swing.table.TableColumn;
 import javax.swing.table.TableColumnModel;
 import java.awt.*;
 
+/**
+ * Helpers shared by the toolbox's Swing tables.
+ */
 public class TableUtils {
     /**
      * Resizes the columns of a table based on the content and header sizes.
@@ -20,27 +23,23 @@ public class TableUtils {
         TableColumnModel columnModel = table.getColumnModel();
         for (int column = 0; column < table.getColumnCount(); column++) {
             TableColumn tableColumn = columnModel.getColumn(column);
-            
-            // Fixed width columns like "Select", "Vault", "Local" shouldn't be overridden if they have strict bounds
-            String headerValue = tableColumn.getHeaderValue() != null ? tableColumn.getHeaderValue().toString() : "";
-            
-            // Calculate header width
+
             int headerWidth = 0;
             TableCellRenderer headerRenderer = tableColumn.getHeaderRenderer();
             if (headerRenderer == null) {
                 headerRenderer = table.getTableHeader().getDefaultRenderer();
             }
             if (headerRenderer != null) {
-                Component headerComp = headerRenderer.getTableCellRendererComponent(
+                Component headerComponent = headerRenderer.getTableCellRendererComponent(
                         table, tableColumn.getHeaderValue(), false, false, 0, column);
-                headerWidth = headerComp.getPreferredSize().width + 10;
+                headerWidth = headerComponent.getPreferredSize().width + 10;
             }
             
             int maxCellWidth = headerWidth;
             for (int row = 0; row < table.getRowCount(); row++) {
                 TableCellRenderer cellRenderer = table.getCellRenderer(row, column);
-                Component cellComp = table.prepareRenderer(cellRenderer, row, column);
-                maxCellWidth = Math.max(maxCellWidth, cellComp.getPreferredSize().width + 10);
+                Component cellComponent = table.prepareRenderer(cellRenderer, row, column);
+                maxCellWidth = Math.max(maxCellWidth, cellComponent.getPreferredSize().width + 10);
             }
             
             if (tableColumn.getMaxWidth() > 0 && tableColumn.getMaxWidth() < maxCellWidth) {

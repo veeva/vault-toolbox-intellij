@@ -20,6 +20,9 @@ public final class Checksum {
 
 	private static final int BUFFER_SIZE = 1024;
 
+	/**
+	 * Prevents instantiation of this static utility class.
+	 */
 	private Checksum() {
 	}
 
@@ -40,8 +43,8 @@ public final class Checksum {
 				digest.update(buffer, 0, read);
 			}
 			return toHex(digest.digest());
-		} catch (Exception e) {
-			logger.error(e.getMessage());
+		} catch (Exception exception) {
+			logger.error(exception.getMessage());
 			return null;
 		}
 	}
@@ -65,8 +68,8 @@ public final class Checksum {
 	public static String getMd5(File file) {
 		try {
 			return getHash(new FileInputStream(file), "MD5");
-		} catch (Exception e) {
-			logger.error(e.getMessage());
+		} catch (Exception exception) {
+			logger.error(exception.getMessage());
 			return null;
 		}
 	}
@@ -89,8 +92,8 @@ public final class Checksum {
 	 */
 	private static String toHex(byte[] bytes) {
 		StringBuilder hex = new StringBuilder(bytes.length * 2);
-		for (byte b : bytes) {
-			hex.append(String.format("%02x", b & 0xff));
+		for (byte hashByte : bytes) {
+			hex.append(String.format("%02x", hashByte & 0xff));
 		}
 		return hex.toString();
 	}

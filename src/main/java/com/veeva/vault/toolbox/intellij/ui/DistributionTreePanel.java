@@ -80,31 +80,56 @@ public class DistributionTreePanel extends JPanel {
 		DefaultActionGroup actionGroup = new DefaultActionGroup();
 		
 		actionGroup.add(new AnAction("Add Distribution", "Add a new distribution", AllIcons.General.Add) {
+			/**
+			 * Opens the dialog to add a new distribution.
+			 *
+			 * @param actionEvent The action event.
+			 */
 			@Override
-			public void actionPerformed(@NotNull AnActionEvent e) {
+			public void actionPerformed(@NotNull AnActionEvent actionEvent) {
 				addDistribution();
 			}
 		});
 		
 		actionGroup.add(new AnAction("Edit Distribution", "Edit selected distribution", AllIcons.Actions.Edit) {
+			/**
+			 * Opens the dialog to edit the selected distribution.
+			 *
+			 * @param actionEvent The action event.
+			 */
 			@Override
-			public void actionPerformed(@NotNull AnActionEvent e) {
+			public void actionPerformed(@NotNull AnActionEvent actionEvent) {
 				editDistribution();
 			}
+			/**
+			 * Enables the action only while a distribution or one of its child nodes is selected.
+			 *
+			 * @param actionEvent The action event whose presentation is updated.
+			 */
 			@Override
-			public void update(@NotNull AnActionEvent e) {
-				e.getPresentation().setEnabled(getSelectedDistribution() != null);
+			public void update(@NotNull AnActionEvent actionEvent) {
+				actionEvent.getPresentation().setEnabled(getSelectedDistribution() != null);
 			}
 		});
 		
 		actionGroup.add(new AnAction("Remove Distribution", "Remove selected distribution", AllIcons.General.Remove) {
+			/**
+			 * Removes the selected distribution from the manifest.
+			 *
+			 * @param actionEvent The action event.
+			 */
 			@Override
-			public void actionPerformed(@NotNull AnActionEvent e) {
+			public void actionPerformed(@NotNull AnActionEvent actionEvent) {
 				removeDistribution();
 			}
+			/**
+			 * Enables the action only while a distribution or one of its child nodes is selected.
+			 *
+			 * @param actionEvent The action event whose presentation is updated.
+			 */
 			@Override
-			public void update(@NotNull AnActionEvent e) {
-				e.getPresentation().setEnabled(getSelectedDistribution() != null);
+			public void update(@NotNull AnActionEvent actionEvent) {
+				actionEvent.getPresentation().setEnabled(getSelectedDistribution() != null);
 			}
 		});
 
@@ -129,13 +154,15 @@ public class DistributionTreePanel extends JPanel {
 	}
 
 	/**
-	 * Opens a dialog to edit the selected distribution.
+	 * Opens a dialog to edit the selected distribution. On OK, the dialog's field values are
+	 * written back to the distribution before the tree is rebuilt.
 	 */
 	private void editDistribution() {
 		VpkBuildManifest.WebSdk.Distribution distribution = getSelectedDistribution();
 		if (distribution != null) {
 			DistributionDialog dialog = new DistributionDialog(distribution);
 			if (dialog.showAndGet()) {
+				dialog.getDistribution();
 				buildTree();
 			}
 		}
@@ -185,9 +212,19 @@ public class DistributionTreePanel extends JPanel {
 			if (distributions != null && !distributions.isEmpty()) {
 				for (VpkBuildManifest.WebSdk.Distribution distribution : distributions) {
 					ToolboxTreeNode distributionNode = new ToolboxTreeNode(distribution, true, ToolboxIcons.ComponentFolder, new ToolboxTreeNodeListener() {
+						/**
+						 * Does nothing; a single click only selects the distribution.
+						 *
+						 * @param node The clicked node.
+						 */
 						@Override
 						public void singleClick(ToolboxTreeNode node) {}
 
+						/**
+						 * Opens the edit dialog for the double-clicked distribution.
+						 *
+						 * @param node The clicked node.
+						 */
 						@Override
 						public void doubleClick(ToolboxTreeNode node) {
 							editDistribution();
@@ -237,6 +274,12 @@ public class DistributionTreePanel extends JPanel {
 			init();
 		}
 
+		/**
+		 * Builds the name field and the manifest, path and shell pickers, each limited to the
+		 * project directory, and fills them from the distribution being edited, if any.
+		 *
+		 * @return The form panel.
+		 */
 		@Override
 		protected @Nullable JComponent createCenterPanel() {
 			JPanel panel = new JPanel(new GridLayout(4, 2));

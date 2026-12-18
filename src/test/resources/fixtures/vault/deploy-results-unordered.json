@@ -1,0 +1,99 @@
+{
+  "responseStatus": "SUCCESS",
+  "responseDetails": {
+    "total_steps": 3,
+    "deployed": 3,
+    "deployed_with_warnings": 0,
+    "deployed_with_failures": 0,
+    "deployed_with_error": 0,
+    "failed": 0,
+    "skipped": 0,
+    "package_status__v": "deployed__v",
+    "deployment_log": [
+      {
+        "filename": "SAMPLE-UNORDERED-PACKAGE-Validation.log",
+        "url": "https://myvault.veevavault.com/api/v27.1/vobjects/vault_package__v/0PI000000002001/attachments/202/versions/1/file",
+        "created_date__v": "2026-12-10 04:27:49.075"
+      },
+      {
+        "filename": "SAMPLE-UNORDERED-PACKAGE-Deployment.log",
+        "url": "https://myvault.veevavault.com/api/v27.1/vobjects/vault_package__v/0PI000000002001/attachments/203/versions/1/file",
+        "created_date__v": "2026-12-10 04:28:12.206"
+      }
+    ],
+    "data_deployment_log": [
+      {
+        "filename": "12345_SAMPLE-UNORDERED-PACKAGE_2026-12-10_04_28_12_Success_Failure_logs.zip",
+        "url": "https://myvault.veevavault.com/api/v27.1/services/package/actions/deploy/data_results/457138/12345_SAMPLE-UNORDERED-PACKAGE_2026-12-10_04_28_12_Success_Failure_logs.zip"
+      }
+    ]
+  },
+  "package_steps": [
+    {
+      "id": "0IS000000002001",
+      "name__v": "00010",
+      "step_type__v": "Component",
+      "step_name__v": "fruit__c",
+      "type__v": "Picklist",
+      "deployment_status__v": "deployed__v",
+      "step_label__v": "Fruit",
+      "package_components": [
+        {
+          "id": "0VP000000002001",
+          "name__v": "Fruit",
+          "component_name__v": "fruit__c",
+          "component_type__v": "Picklist",
+          "checksum__v": "7625fb0434afbeb6372a8fdc11a6bd08"
+        }
+      ],
+      "package_data": [],
+      "package_code": [],
+      "package_setting": []
+    },
+    {
+      "id": "0IS000000002002",
+      "name__v": "00020",
+      "step_type__v": "Component",
+      "step_name__v": "basket__c",
+      "type__v": "Object",
+      "deployment_status__v": "deployed__v",
+      "step_label__v": "Basket",
+      "package_components": [
+        {
+          "id": "0VP000000002002",
+          "name__v": "Basket",
+          "component_name__v": "basket__c",
+          "component_type__v": "Object",
+          "checksum__v": "fa224320f04d4efe628e96ccc33f802d"
+        }
+      ],
+      "package_data": [],
+      "package_code": [],
+      "package_setting": []
+    },
+    {
+      "id": "0IS000000002003",
+      "name__v": "00030",
+      "step_type__v": "Data",
+      "step_name__v": "basket__c",
+      "type__v": "Object",
+      "deployment_status__v": "deployed__v",
+      "step_label__v": "DSET-00001-basket__c",
+      "package_components": [],
+      "package_data": [
+        {
+          "id": "0PT000000002001",
+          "name__v": "DSET-00001-basket__c",
+          "object__v": "basket__c",
+          "data_type__v": "Object",
+          "data_action__v": "Create",
+          "record_migration_mode__sys": false,
+          "record_count__sys": "2",
+          "checksum__v": "1baf411cf522a77602406bb8be2af915"
+        }
+      ],
+      "package_code": [],
+      "package_setting": []
+    }
+  ]
+}

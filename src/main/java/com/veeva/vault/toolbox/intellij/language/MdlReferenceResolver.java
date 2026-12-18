@@ -16,6 +16,7 @@ import org.jetbrains.annotations.Nullable;
  */
 public final class MdlReferenceResolver {
 
+    /** Prevents instantiation of this static helper. */
     private MdlReferenceResolver() {
     }
 
@@ -25,6 +26,13 @@ public final class MdlReferenceResolver {
         public final String name;
         public final String objectContext;
 
+        /**
+         * Creates a resolved reference.
+         *
+         * @param kind          the kind of component referenced
+         * @param name          the bare referenced name
+         * @param objectContext the owning object name for field references, otherwise {@code null}
+         */
         Ref(RefKind kind, String name, String objectContext) {
             this.kind = kind;
             this.name = name;
@@ -32,6 +40,14 @@ public final class MdlReferenceResolver {
         }
     }
 
+    /**
+     * Resolves the reference at the editor's caret.
+     *
+     * @param editor the editor holding the caret, may be {@code null}
+     * @param file   the MDL file open in the editor, may be {@code null}
+     * @return the resolved reference, or {@code null} when either argument is {@code null} or the
+     * caret is not on a reference
+     */
     @Nullable
     public static Ref resolveAtCaret(@Nullable Editor editor, @Nullable PsiFile file) {
         if (editor == null || file == null) {
@@ -40,6 +56,17 @@ public final class MdlReferenceResolver {
         return resolve(file.findElementAt(editor.getCaretModel().getOffset()));
     }
 
+    /**
+     * Resolves the reference a PSI leaf points at. A component type token resolves to that
+     * component type; a record name resolves to an object or picklist depending on the enclosing
+     * component type; a string value resolves through {@link MdlReferenceKindRegistry} using its
+     * attribute slot. MDL references may be qualified (for example
+     * {@code Picklist.default_status__v}), so the bare name is returned, because the metadata
+     * index keys on it and definition files are named {@code <Type>.<bareName>.mdl}.
+     *
+     * @param leaf the PSI leaf to resolve, may be {@code null}
+     * @return the resolved reference, or {@code null} when the leaf is not a recognized reference
+     */
     @Nullable
     public static Ref resolve(@Nullable PsiElement leaf) {
         if (leaf == null || leaf.getNode() == null) {
@@ -70,14 +97,18 @@ public final class MdlReferenceResolver {
         if (value == null || value.getText().isEmpty()) {
             return null;
         }
-        // MDL references may be qualified (e.g. Picklist.default_status__v); the index keys on the
-        // bare name, and definition files are named <Type>.<bareName>.mdl.
         String name = MdlPsiContext.bareName(value.getText());
         String objectContext = kind == RefKind.FIELD
                 ? MdlPsiContext.recordNameForComponentType(stringValue, "Object") : null;
         return new Ref(kind, name, objectContext);
     }
 
+    /**
+     * Walks up the AST from an element to the nearest {@code STRING_VALUE} node.
+     *
+     * @param element the starting element
+     * @return the PSI of the enclosing string value, or {@code null} when there is none
+     */
     @Nullable
     private static PsiElement enclosingStringValue(PsiElement element) {
         ASTNode node = element.getNode();

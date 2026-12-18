@@ -3,6 +3,7 @@ package com.veeva.vault.toolbox.intellij.tasks;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.project.Project;
 import com.intellij.psi.PsiFile;
+import com.veeva.vault.toolbox.intellij.metadata.MetadataService;
 import com.veeva.vault.toolbox.intellij.services.Deploy;
 import com.veeva.vault.toolbox.intellij.ui.Message;
 import com.veeva.vault.vapil.api.model.response.VaultResponse;
@@ -65,26 +66,30 @@ public class DeployMdlTask extends ToolboxTask {
 				logger.debug("deployment results = " + vaultResponse.getResponseStatus());
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 
 	/**
-	 * Displays the deployment results in a UI message on the EDT.
+	 * Reloads the cached Vault metadata, so the deployed components show up in the Query Builder,
+	 * Schema Explorer, and completion, then displays the deployment results in a UI message on the
+	 * EDT. The reload also runs when Vault reports a failure, because an MDL script can apply some
+	 * of its commands before one fails.
 	 */
 	@Override
 	public void onSuccess() {
 		super.onSuccess();
 		try {
 			if (toolboxProject != null && vaultResponse != null) {
+				MetadataService.getInstance(toolboxProject.getProject()).onVaultConfigurationChanged();
 				Message message = toolboxProject.newMessage();
 				message.setTitle("Deploy: " + psiFile.getName());
 				Deploy.showResults(vaultResponse, message);
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 }

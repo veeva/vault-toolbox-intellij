@@ -7,6 +7,7 @@ import com.intellij.lexer.FlexAdapter;
  * interface.
  */
 public class MdlLexerAdapter extends FlexAdapter {
+    /** Wraps a new generated {@code MdlLexer} that reads no initial input. */
     public MdlLexerAdapter() {
         super(new MdlLexer(null));
     }

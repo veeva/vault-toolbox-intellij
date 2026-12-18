@@ -1,5 +1,8 @@
 package com.veeva.vault.toolbox.intellij.tasks;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.project.Project;
 import com.opencsv.CSVWriter;
@@ -12,15 +15,20 @@ import org.jetbrains.annotations.Nullable;
 import java.io.File;
 import java.io.FileWriter;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
  * Background task that runs a read-only VQL query and streams all result pages to a CSV
  * file, up to {@code maxRows}. Re-runs the query from the first page (VQL is idempotent),
  * following {@code nextPage} links until exhausted, the row cap is reached, or the user
- * cancels.
+ * cancels. A subquery cell holds every related record: when Vault returned only the first
+ * page of a row's related records, the rest are fetched through {@link SubqueryPages}.
  */
 public class ExportVqlCsvTask extends ToolboxTask {
+
+    /** Writes nested result values, such as subquery records, as compact JSON. */
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private final String vql;
     private final List<String> columns;
@@ -62,6 +70,14 @@ public class ExportVqlCsvTask extends ToolboxTask {
         this.onFinally = onFinally;
     }
 
+    /**
+     * Writes the header row, then runs the query and writes every result row page by page until
+     * the last page, the row limit, or cancellation. Subquery cells are completed with their
+     * remaining pages before they are written. Failures are recorded in {@code errorMessage}
+     * for {@link #onSuccess} to report.
+     *
+     * @param indicator the progress indicator that shows the row count and checks for cancellation
+     */
     @Override
     public void run(@NotNull ProgressIndicator indicator) {
         indicator.setIndeterminate(true);
@@ -96,7 +112,11 @@ public class ExportVqlCsvTask extends ToolboxTask {
                         indicator.checkCanceled();
                         String[] cells = new String[columns.size()];
                         for (int i = 0; i < columns.size(); i++) {
-                            cells[i] = cellString(row.get(columns.get(i)));
+                            Object value = row.get(columns.get(i));
+                            if (isSubqueryResult(value)) {
+                                value = SubqueryPages.withAllRecords(value, request::queryByPage, indicator);
+                            }
+                            cells[i] = cellString(value);
                         }
                         writer.writeNext(cells);
                         written++;
@@ -111,11 +131,25 @@ public class ExportVqlCsvTask extends ToolboxTask {
                 }
                 response = request.queryByPage(nextPage);
             }
-        } catch (Exception e) {
-            errorMessage = e.getMessage() != null ? e.getMessage() : e.toString();
+        } catch (ProcessCanceledException cancellation) {
+            throw cancellation;
+        } catch (Exception exception) {
+            errorMessage = exception.getMessage() != null ? exception.getMessage() : exception.toString();
         }
     }
 
+    /**
+     * Tells whether the export stopped at the row limit before reaching the last result.
+     *
+     * @return {@code true} when more rows matched than were written
+     */
+    public boolean isTruncated() {
+        return truncated;
+    }
+
+    /**
+     * Reports the recorded error message if the export failed, otherwise the number of rows written.
+     */
     @Override
     public void onSuccess() {
         if (errorMessage != null) {
@@ -125,6 +159,12 @@ public class ExportVqlCsvTask extends ToolboxTask {
         }
     }
 
+    /**
+     * Reports an unexpected failure to the error callback, unless it was an expired session that
+     * the toolbox project already handled.
+     *
+     * @param error the failure thrown by {@link #run}
+     */
     @Override
     public void onThrowable(@NotNull Throwable error) {
         if (error instanceof Exception && toolboxProject.handleSessionExpiration((Exception) error)) {
@@ -133,6 +173,9 @@ public class ExportVqlCsvTask extends ToolboxTask {
         onError.accept(error.getMessage() != null ? error.getMessage() : error.toString());
     }
 
+    /**
+     * Refreshes the toolbox project and then runs the {@code onFinally} callback.
+     */
     @Override
     public void onFinished() {
         super.onFinished();
@@ -143,7 +186,14 @@ public class ExportVqlCsvTask extends ToolboxTask {
      * Renders a raw VQL result value as a flat CSV/grid cell string. VQL fields are not
      * all scalars: multi-value fields arrive as lists and relationship subqueries as
      * nested structures, so a plain {@code (String)} cast (e.g. {@code VaultModel.getString})
-     * would throw. Lists are joined; everything else uses {@code String.valueOf}.
+     * would throw. A subquery result, such as the value of
+     * {@code (SELECT id, name__v FROM approved_countries__cr)}, becomes a JSON array of its
+     * related records, e.g. {@code [{"id":"V08000000002001","name__v":"CholeCap Canada"}]},
+     * without the paging details Vault nests around them. Other nested objects become JSON,
+     * lists are joined, and everything else uses {@code String.valueOf}.
+     *
+     * @param value the raw value from a query result row, may be {@code null}
+     * @return the cell text, or an empty string for {@code null}
      */
     public static String cellString(Object value) {
         if (value == null) {
@@ -152,21 +202,61 @@ public class ExportVqlCsvTask extends ToolboxTask {
         if (value instanceof String) {
             return (String) value;
         }
+        if (isSubqueryResult(value)) {
+            return toJson(((Map<?, ?>) value).get("data"));
+        }
+        if (value instanceof Map<?, ?>) {
+            return toJson(value);
+        }
         if (value instanceof Iterable<?> iterable) {
-            StringBuilder sb = new StringBuilder();
+            StringBuilder joinedItems = new StringBuilder();
             boolean first = true;
             for (Object item : iterable) {
                 if (!first) {
-                    sb.append(", ");
+                    joinedItems.append(", ");
                 }
-                sb.append(cellString(item));
+                joinedItems.append(cellString(item));
                 first = false;
             }
-            return sb.toString();
+            return joinedItems.toString();
         }
         return String.valueOf(value);
     }
 
+    /**
+     * Tells whether a result value is the nested result of a {@code SELECT}-clause subquery:
+     * an object holding the related records under {@code data} and their paging details
+     * under {@code responseDetails}.
+     *
+     * @param value the raw value from a query result row, may be {@code null}
+     * @return {@code true} for a subquery result
+     */
+    public static boolean isSubqueryResult(Object value) {
+        return value instanceof Map<?, ?> map && map.get("data") instanceof List<?> && map.containsKey("responseDetails");
+    }
+
+    /**
+     * Writes a nested value as compact JSON, falling back to {@code String.valueOf} if it
+     * cannot be serialized.
+     *
+     * @param value the value to write
+     * @return the JSON text
+     */
+    private static String toJson(Object value) {
+        try {
+            return JSON.writeValueAsString(value);
+        } catch (JsonProcessingException serializationFailure) {
+            return String.valueOf(value);
+        }
+    }
+
+    /**
+     * Picks the message to show for a failed query response: the response message, else the
+     * first error message, else a generic "Export failed." message.
+     *
+     * @param response the failed query response
+     * @return the error message to show
+     */
     private static String extractErrorMessage(QueryResponse response) {
         String message = response.getResponseMessage();
         if ((message == null || message.isEmpty())

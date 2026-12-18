@@ -1,6 +1,7 @@
 package com.veeva.vault.toolbox.intellij.actions;
 
 import com.intellij.openapi.actionSystem.AnActionEvent;
+import com.veeva.vault.toolbox.intellij.project.ToolboxProject;
 import com.veeva.vault.toolbox.intellij.tasks.LinkProjectTask;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
@@ -20,14 +21,14 @@ public class LinkProjectAction extends ToolboxAction {
 	 */
 	@Override
 	public void actionPerformed(AnActionEvent anActionEvent) {
-		super.actionPerformed(anActionEvent);
 		try {
+			ToolboxProject toolboxProject = toolboxProjectOf(anActionEvent);
 			if (toolboxProject != null && !toolboxProject.isToolboxEnabled()) {
 				new LinkProjectTask(toolboxProject.getProject()).queue();
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 
@@ -40,15 +41,16 @@ public class LinkProjectAction extends ToolboxAction {
 	public void update(@NotNull AnActionEvent anActionEvent) {
 		super.update(anActionEvent);
 		try {
+			boolean isAvailable = false;
+			ToolboxProject toolboxProject = toolboxProjectOf(anActionEvent);
 			if (toolboxProject != null && !toolboxProject.isToolboxEnabled()) {
-				isEnabled = true;
-				isVisible = true;
+				isAvailable = true;
 			}
-			anActionEvent.getPresentation().setEnabled(isEnabled);
-			anActionEvent.getPresentation().setVisible(isVisible);
+			anActionEvent.getPresentation().setEnabled(isAvailable);
+			anActionEvent.getPresentation().setVisible(isAvailable);
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 

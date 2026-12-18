@@ -30,11 +30,21 @@ public class ExtractMdlDialog extends DialogWrapper {
 		init();
 	}
 
+	/**
+	 * Delegates to the default validation; this dialog has no inputs to validate.
+	 *
+	 * @return The validation result from the parent dialog, or {@code null} when valid.
+	 */
 	@Override
 	protected @Nullable ValidationInfo doValidate() {
 		return super.doValidate();
 	}
 
+	/**
+	 * Builds the panel holding the confirmation question.
+	 *
+	 * @return The panel with the confirmation label.
+	 */
 	@Nullable
 	@Override
 	protected JComponent createCenterPanel() {

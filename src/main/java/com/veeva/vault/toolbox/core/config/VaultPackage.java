@@ -3,6 +3,7 @@ package com.veeva.vault.toolbox.core.config;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonGetter;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.dataformat.xml.XmlMapper;
@@ -15,6 +16,8 @@ import com.veeva.vault.toolbox.core.results.DeploymentResult;
 import com.veeva.vault.toolbox.core.results.ProgressResult;
 import com.veeva.vault.toolbox.core.utils.Checksum;
 import com.veeva.vault.toolbox.core.utils.FileIO;
+import com.veeva.vault.toolbox.core.vpk.DataStepManifestCheck;
+import com.veeva.vault.toolbox.core.vpk.UnorderedPackageLayout;
 import com.veeva.vault.vapil.api.client.VaultClient;
 import com.veeva.vault.vapil.api.model.VaultModel;
 import com.veeva.vault.vapil.api.model.common.Job;
@@ -35,7 +38,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -52,13 +57,24 @@ import static com.veeva.vault.toolbox.core.utils.FileIO.makeDirectories;
  */
 public class VaultPackage extends VaultModel {
 
-    public static final String VAULTPACKAGE_FILENAME = "vaultpackage.xml";
+    /** File name of the package manifest at the root of a VPK. */
+    public static final String VAULT_PACKAGE_FILENAME = "vaultpackage.xml";
+
+    /**
+     * Folder that a Java SDK source path must contain; everything from it onward is copied under
+     * {@code javasdk/} in the package.
+     */
+    static final String JAVA_SDK_SOURCE_ROOT = "src/main/java/com/veeva/vault/custom";
 
     private static final Logger logger = LoggerFactory.getLogger(VaultPackage.class);
 
+    /** Seconds to wait between job status checks. */
     private static final int JOB_WAIT_SECONDS = 11;
-    private static final int MAX_STATUS_RETRIES = 20;
+    /** Maximum number of job status checks before giving up on a job (about ten minutes). */
+    private static final int MAX_STATUS_RETRIES = 55;
+    /** Path segment that precedes the package ID in an import job's artifact link. */
     private static final String PACKAGE_PATH_TOKEN = "/vault_package__v/";
+    /** Path segment that follows the package ID in an import job's artifact link. */
     private static final String IMPORT_RESULTS_PATH_TOKEN = "/actions/import/results";
     private static final String PACKAGE_STATUS_IMPORTED = "imported__v";
     private static final String PACKAGE_STATUS_VERIFIED = "verified__v";
@@ -66,15 +82,34 @@ public class VaultPackage extends VaultModel {
     private static final String PACKAGE_STATUS_DEPLOYED = "deployed__v";
     private static final String PACKAGE_STATUS_WARNINGS = "warnings_encountered__v";
 
+    /** Job statuses after which a job will not change again. */
     private static final Set<String> TERMINAL_JOB_STATUSES =
             Set.of("SUCCESS", "FAILED", "ERRORS_ENCOUNTERED", "COMPLETED");
+    /** Job statuses for a job that Vault stopped before it ran to completion. */
+    private static final Set<String> STOPPED_JOB_STATUSES = Set.of("CANCELLED", "MISSED_SCHEDULE");
+    /**
+     * Extensions of the files that are zipped into a VPK; other files in the build directory are left out.
+     * Web SDK distributions are copied in full, so the list covers the assets a bundled Custom Page ships:
+     * scripts, source maps, stylesheets, markup, images and fonts.
+     */
     private static final Set<String> SUPPORTED_VPK_EXTENSIONS = Set.of(
-            ".csv", ".dep", ".java", ".json", ".mdl", ".md5",
-            ".xml", ".js", ".css", ".png", ".jpg");
+            ".csv", ".dep", ".java", ".json", ".mdl", ".md5", ".xml",
+            ".js", ".mjs", ".cjs", ".map", ".css", ".html", ".htm",
+            ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico",
+            ".woff", ".woff2", ".ttf", ".otf", ".eot");
 
     /** XML namespace for the Vault Package manifest. */
     @JacksonXmlProperty(isAttribute = true)
     private String xmlns = "https://veevavault.com/";
+
+    /**
+     * Whether package steps are ordered ({@code step_ordered} attribute). {@code null} (the default)
+     * omits the attribute entirely, so Ordered packages serialize exactly as before; unordered
+     * (26R3+) packages set it to {@code false}.
+     */
+    @JacksonXmlProperty(isAttribute = true, localName = "step_ordered")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean stepOrdered;
 
     /** The name of the package. */
     @JacksonXmlProperty(localName = "name")
@@ -245,24 +280,69 @@ public class VaultPackage extends VaultModel {
     }
 
     /**
-     * Writes this package as {@value #VAULTPACKAGE_FILENAME} into
-     * {@code outputDir}, creating the directory if necessary.
+     * Gets the {@code step_ordered} attribute value.
      *
-     * @param outputDir the directory in which to write the manifest
+     * @return {@code false} for unordered packages, otherwise {@code null}
+     */
+    @JsonGetter
+    public Boolean getStepOrdered() {
+        return stepOrdered;
+    }
+
+    /**
+     * Sets the {@code step_ordered} attribute value; {@code null} omits the attribute.
+     *
+     * @param stepOrdered the attribute value
+     */
+    @JsonSetter
+    public void setStepOrdered(Boolean stepOrdered) {
+        this.stepOrdered = stepOrdered;
+    }
+
+    /**
+     * Writes this package as an unordered (26R3+) {@value #VAULT_PACKAGE_FILENAME} into
+     * {@code outputDirectory}: sets {@code step_ordered="false"} and uses the lowercase
+     * {@code <vaultpackage>} root element that Vault itself writes. The Ordered
+     * {@link #createXmlFile(File)} output is left untouched.
+     *
+     * @param outputDirectory the directory in which to write the manifest
      * @return the manifest file, or {@code null} if writing failed
      */
     @JsonIgnore
-    public File createXmlFile(File outputDir) {
-        File xmlFile = new File(outputDir, VAULTPACKAGE_FILENAME);
-        makeDirectories(outputDir);
+    public File createUnorderedXmlFile(File outputDirectory) {
+        setStepOrdered(Boolean.FALSE);
+        File xmlFile = new File(outputDirectory, VAULT_PACKAGE_FILENAME);
+        makeDirectories(outputDirectory);
+        try {
+            XmlMapper xmlMapper = new XmlMapper();
+            xmlMapper.enable(SerializationFeature.INDENT_OUTPUT);
+            xmlMapper.writer().withRootName("vaultpackage").writeValue(xmlFile, this);
+            return xmlFile;
+        } catch (Exception failure) {
+            logger.error("Failed to write " + VAULT_PACKAGE_FILENAME, failure);
+            return null;
+        }
+    }
+
+    /**
+     * Writes this package as {@value #VAULT_PACKAGE_FILENAME} into
+     * {@code outputDirectory}, creating the directory if necessary.
+     *
+     * @param outputDirectory the directory in which to write the manifest
+     * @return the manifest file, or {@code null} if writing failed
+     */
+    @JsonIgnore
+    public File createXmlFile(File outputDirectory) {
+        File xmlFile = new File(outputDirectory, VAULT_PACKAGE_FILENAME);
+        makeDirectories(outputDirectory);
 
         try {
             XmlMapper xmlMapper = new XmlMapper();
             xmlMapper.enable(SerializationFeature.INDENT_OUTPUT);
             xmlMapper.writeValue(xmlFile, this);
             return xmlFile;
-        } catch (Exception e) {
-            logger.error("Failed to write " + VAULTPACKAGE_FILENAME, e);
+        } catch (Exception failure) {
+            logger.error("Failed to write " + VAULT_PACKAGE_FILENAME, failure);
             return null;
         }
     }
@@ -278,10 +358,10 @@ public class VaultPackage extends VaultModel {
     @JsonIgnore
     public void pack(File sourceDirectory, File packageFile) {
         try {
-            prepVpkFiles(sourceDirectory);
+            prepareVpkFiles(sourceDirectory);
             FileIO.zipFiles(packageFile, getVpkFiles(sourceDirectory), sourceDirectory, null, false);
-        } catch (Exception e) {
-            logger.error("Failed to pack VPK at " + packageFile, e);
+        } catch (Exception failure) {
+            logger.error("Failed to pack VPK at " + packageFile, failure);
         }
     }
 
@@ -294,7 +374,7 @@ public class VaultPackage extends VaultModel {
      * @param buildManifestFile the build manifest file describing the package
      * @param workingDirectory  directory used as the build root and package
      *                          output location
-     * @param relativePath      directory used to resolve the relative paths
+     * @param relativeRoot      directory used to resolve the relative paths
      *                          referenced by the build manifest
      * @param username          fallback author when the manifest does not
      *                          specify one
@@ -303,17 +383,20 @@ public class VaultPackage extends VaultModel {
      */
     public File buildFromManifest(File buildManifestFile,
                                   File workingDirectory,
-                                  File relativePath,
+                                  File relativeRoot,
                                   String username,
                                   Integer vaultId) {
         VpkBuildManifest buildManifest = VpkBuildManifest.load(buildManifestFile);
+        if (buildManifest != null && buildManifest.resolvedFormat() == VpkBuildManifest.Format.UNORDERED) {
+            return buildUnordered(buildManifest, workingDirectory, relativeRoot, username, vaultId).getVpkFile();
+        }
 
         File buildDirectory = new File(workingDirectory.getPath(), "build");
         if (buildDirectory.exists()) {
             try {
                 FileUtils.deleteDirectory(buildDirectory);
-            } catch (Exception e) {
-                logger.error(e.getMessage(), e);
+            } catch (Exception failure) {
+                logger.error(failure.getMessage(), failure);
             }
         }
         makeDirectories(buildDirectory);
@@ -335,46 +418,50 @@ public class VaultPackage extends VaultModel {
             String localPath = buildManifestJavaSdk.getPath().replace('\\', '/');
             localPath = localPath.substring(localPath.lastIndexOf("src/main/java/com/veeva/vault/custom"));
             File javaSdkBuildDirectory = new File(buildDirectory.getPath(), "javasdk/" + localPath);
-            copyFiles(new File(relativePath.getPath(), buildManifestJavaSdk.getPath()), javaSdkBuildDirectory);
+            copyFiles(new File(relativeRoot.getPath(), buildManifestJavaSdk.getPath()), javaSdkBuildDirectory);
         }
 
         VpkBuildManifest.WebSdk webSdk = buildManifest.getWebSdk();
-        if (webSdk != null) {
+        if (webSdk != null && webSdk.getDistributions() != null) {
             if (buildManifestJavaSdk == null) {
                 setJavaSdk(new JavaSdk());
                 getJavaSdk().setDeploymentOption(JavaSdk.DeploymentOption.INCREMENTAL);
             }
 
             for (VpkBuildManifest.WebSdk.Distribution distribution : webSdk.getDistributions()) {
-                File shell = new File(relativePath.getPath(), distribution.getShell());
-                if (shell.exists()) {
-                    try {
-                        ProcessBuilder pb = new ProcessBuilder("sh", shell.getName());
-                        pb.directory(shell.getParentFile());
-                        pb.start();
-                    } catch (IOException e) {
-                        logger.error(e.getMessage(), e);
+                if (distribution.getShell() != null) {
+                    File shell = new File(relativeRoot.getPath(), distribution.getShell());
+                    if (shell.exists()) {
+                        try {
+                            ProcessBuilder shellProcessBuilder = new ProcessBuilder("sh", shell.getName());
+                            shellProcessBuilder.directory(shell.getParentFile());
+                            shellProcessBuilder.start();
+                        } catch (IOException failure) {
+                            logger.error(failure.getMessage(), failure);
+                        }
                     }
                 }
 
                 File distributionDirectory = new File(buildDirectory.getPath(), "websdk/" + distribution.getName());
                 makeDirectories(distributionDirectory);
 
-                copyFiles(new File(relativePath.getPath(), distribution.getPath()),
+                copyFiles(new File(relativeRoot.getPath(), distribution.getPath()),
                         new File(distributionDirectory.getPath(), "dist"));
-                copyFiles(new File(relativePath.getPath(), distribution.getManifest()),
+                copyFiles(new File(relativeRoot.getPath(), distribution.getManifest()),
                         new File(distributionDirectory.getPath(), "distribution-manifest.json"));
             }
         }
 
-        setPackageType(buildManifest.getPackageType());
+        if (buildManifest.getPackageType() != null) {
+            setPackageType(buildManifest.getPackageType());
+        }
         setDescription(buildManifest.getDescription());
         setSummary(buildManifest.getSummary());
 
         List<VpkBuildManifest.Component> components = buildManifest.getComponents();
         if (components != null) {
             for (VpkBuildManifest.Component component : components) {
-                File sourceFile = new File(relativePath.getPath(), component.getPath());
+                File sourceFile = new File(relativeRoot.getPath(), component.getPath());
                 File targetFile = new File(buildDirectory.getPath(),
                         "components/" + component.getStep() + "/" + sourceFile.getName());
                 copyFiles(sourceFile, targetFile);
@@ -392,6 +479,327 @@ public class VaultPackage extends VaultModel {
         File vpkFile = new File(workingDirectory.getPath(), "packages/" + buildManifest.getName() + ".vpk");
         pack(buildDirectory, vpkFile);
         return vpkFile;
+    }
+
+    /**
+     * Lists component paths in {@code buildManifest} that don't exist under {@code relativeRoot}.
+     * Ordered builds still skip these (unchanged behaviour); callers show them as a warning.
+     *
+     * @param buildManifest the package manifest
+     * @param relativeRoot  the directory the manifest's paths are relative to
+     * @return the missing component paths, in manifest order
+     */
+    public static List<String> findMissingComponentFiles(VpkBuildManifest buildManifest, File relativeRoot) {
+        List<String> missing = new ArrayList<>();
+        if (buildManifest != null && buildManifest.getComponents() != null) {
+            for (VpkBuildManifest.Component component : buildManifest.getComponents()) {
+                if (component.getPath() == null || !new File(relativeRoot.getPath(), component.getPath()).exists()) {
+                    missing.add(component.getPath());
+                }
+            }
+        }
+        return missing;
+    }
+
+    /**
+     * Checks the {@code .xml} manifest beside each data {@code .csv} in the package for values Vault
+     * rejects at import (see {@link DataStepManifestCheck}). Used to warn before an Ordered build; it
+     * does not change what the build writes. Missing CSV or XML files are not reported here.
+     *
+     * @param buildManifest the package manifest
+     * @param relativeRoot  the directory the manifest's paths are relative to
+     * @return one message per problem, each prefixed with the XML file path
+     */
+    public static List<String> findDataManifestProblems(VpkBuildManifest buildManifest, File relativeRoot) {
+        List<String> problems = new ArrayList<>();
+        if (buildManifest == null || buildManifest.getComponents() == null) {
+            return problems;
+        }
+        for (VpkBuildManifest.Component component : buildManifest.getComponents()) {
+            String path = component.getPath();
+            if (path == null || !path.toLowerCase(Locale.ROOT).endsWith(".csv")) {
+                continue;
+            }
+            File xmlFile = new File(relativeRoot.getPath(), path.substring(0, path.length() - 4) + ".xml");
+            if (xmlFile.isFile()) {
+                problems.addAll(DataStepManifestCheck.findProblems(xmlFile));
+            }
+        }
+        return problems;
+    }
+
+    /**
+     * Resolves an unordered package's manifest paths and plans its layout without writing anything.
+     * Used for the build itself and for previewing the package.
+     *
+     * @param buildManifest the package manifest
+     * @param relativeRoot  the directory the manifest's paths are relative to
+     * @return the plan plus any errors found while resolving paths
+     */
+    public static UnorderedBuildResult planUnordered(VpkBuildManifest buildManifest, File relativeRoot) {
+        List<File> mdlFiles = new ArrayList<>();
+        List<File> csvFiles = new ArrayList<>();
+        List<File> settingsFiles = new ArrayList<>();
+        List<String> missing = new ArrayList<>();
+        List<String> extraErrors = new ArrayList<>();
+
+        if (buildManifest.getComponents() != null) {
+            for (VpkBuildManifest.Component component : buildManifest.getComponents()) {
+                String path = component.getPath();
+                File file = path != null ? new File(relativeRoot.getPath(), path) : null;
+                if (file == null || !file.isFile()) {
+                    missing.add(String.valueOf(path));
+                    continue;
+                }
+                String lowerCaseName = file.getName().toLowerCase();
+                if (lowerCaseName.endsWith(".mdl")) {
+                    mdlFiles.add(file);
+                } else if (lowerCaseName.endsWith(".csv")) {
+                    csvFiles.add(file);
+                } else if (lowerCaseName.endsWith(".json")) {
+                    extraErrors.add(path + ": .json files go in the Settings section of an unordered package, "
+                            + "not in Components.");
+                } else {
+                    extraErrors.add(path + ": unsupported component file type.");
+                }
+            }
+        }
+        if (buildManifest.getSettings() != null) {
+            for (String path : buildManifest.getSettings()) {
+                File file = path != null ? new File(relativeRoot.getPath(), path) : null;
+                if (file == null || !file.isFile()) {
+                    missing.add(String.valueOf(path));
+                } else {
+                    settingsFiles.add(file);
+                }
+            }
+        }
+
+        boolean hasJavaSdk = buildManifest.getJavaSdk() != null;
+        if (hasJavaSdk) {
+            String javaSdkPath = buildManifest.getJavaSdk().getPath();
+            if (javaSdkPath == null || !javaSdkPath.replace('\\', '/').contains(JAVA_SDK_SOURCE_ROOT)) {
+                extraErrors.add("Java SDK path must be inside " + JAVA_SDK_SOURCE_ROOT + ": " + javaSdkPath);
+            }
+        }
+        boolean hasWebSdk = buildManifest.getWebSdk() != null
+                && buildManifest.getWebSdk().getDistributions() != null
+                && !buildManifest.getWebSdk().getDistributions().isEmpty();
+
+        UnorderedPackageLayout.Plan plan = UnorderedPackageLayout.plan(new UnorderedPackageLayout.Inputs(
+                mdlFiles, csvFiles, settingsFiles, missing, hasJavaSdk, hasWebSdk));
+        return new UnorderedBuildResult(null, plan, extraErrors);
+    }
+
+    /**
+     * Builds an unordered (26R3+) VPK: validates the whole package first and writes nothing if
+     * there are errors; otherwise stages Java SDK and Web SDK sources exactly as Ordered builds do,
+     * writes {@code components/<Type>/<name>/}, {@code data/DSET-<n>-<object>/} and
+     * {@code settings/}, writes an unordered {@value #VAULT_PACKAGE_FILENAME}, and zips the result.
+     *
+     * <p>Unlike {@link #pack(File, File)}, this does not regenerate checksums afterwards: the
+     * layout writer already produced them, and the Ordered checksum format would be wrong for the
+     * unordered folder layout.
+     *
+     * @param buildManifest    the package manifest
+     * @param workingDirectory directory used as the build root and package output location
+     * @param relativeRoot     directory used to resolve the manifest's relative paths
+     * @param username         fallback author when the manifest does not specify one
+     * @param vaultId          Vault ID written to the package source element
+     * @return the result; {@link UnorderedBuildResult#getVpkFile()} is {@code null} if validation failed
+     */
+    public UnorderedBuildResult buildUnordered(VpkBuildManifest buildManifest,
+                                               File workingDirectory,
+                                               File relativeRoot,
+                                               String username,
+                                               Integer vaultId) {
+        UnorderedBuildResult planResult = planUnordered(buildManifest, relativeRoot);
+        if (planResult.hasErrors()) {
+            return planResult;
+        }
+
+        File buildDirectory = new File(workingDirectory.getPath(), "build");
+        if (buildDirectory.exists()) {
+            try {
+                FileUtils.deleteDirectory(buildDirectory);
+            } catch (Exception failure) {
+                logger.error(failure.getMessage(), failure);
+            }
+        }
+        makeDirectories(buildDirectory);
+
+        setName(buildManifest.getName());
+        if (getSource() == null) {
+            setSource(new Source());
+        }
+        getSource().setVault(vaultId);
+        getSource().setAuthor(StringUtils.isNotBlank(buildManifest.getAuthor())
+                ? buildManifest.getAuthor()
+                : username);
+
+        stageSdkSources(buildManifest, buildDirectory, relativeRoot);
+
+        if (buildManifest.getPackageType() != null) {
+            setPackageType(buildManifest.getPackageType());
+        }
+        setDescription(buildManifest.getDescription());
+        setSummary(buildManifest.getSummary());
+
+        UnorderedPackageLayout.write(planResult.getPlan(), buildDirectory);
+        if (createUnorderedXmlFile(buildDirectory) == null) {
+            return new UnorderedBuildResult(null, planResult.getPlan(),
+                    List.of("Failed to write " + VAULT_PACKAGE_FILENAME + " in " + buildDirectory.getPath()));
+        }
+
+        File vpkFile = new File(workingDirectory.getPath(), "packages/" + buildManifest.getName() + ".vpk");
+        try {
+            packUnordered(buildDirectory, vpkFile);
+        } catch (Exception failure) {
+            logger.error("Failed to pack VPK at " + vpkFile, failure);
+            return new UnorderedBuildResult(null, planResult.getPlan(),
+                    List.of("Failed to write " + vpkFile.getName() + ": " + failure.getMessage()));
+        }
+        return new UnorderedBuildResult(vpkFile, planResult.getPlan(), List.of());
+    }
+
+    /**
+     * Zips an already-laid-out unordered build directory into a VPK without regenerating
+     * checksums (see {@link #buildUnordered}).
+     *
+     * @param buildDirectory the staged package contents
+     * @param packageFile    the output VPK archive
+     * @throws Exception if the archive cannot be written
+     */
+    @JsonIgnore
+    public void packUnordered(File buildDirectory, File packageFile) throws Exception {
+        makeDirectories(packageFile.getParentFile());
+        FileIO.zipFiles(packageFile, getVpkFiles(buildDirectory), buildDirectory, null, false);
+    }
+
+    /**
+     * Copies Java SDK sources and Web SDK distributions into the build directory, mirroring the
+     * Ordered build's staging so both formats package SDK code identically. Also runs each
+     * distribution's build shell script, if it has one, without waiting for it to finish.
+     * When there is Web SDK content but no Java SDK content, the {@code <javasdk>} element is set to
+     * the {@code incremental} deployment option.
+     *
+     * @param buildManifest the package manifest
+     * @param buildDirectory the directory the package is staged in
+     * @param relativeRoot the directory the manifest's paths are relative to
+     */
+    private void stageSdkSources(VpkBuildManifest buildManifest, File buildDirectory, File relativeRoot) {
+        VpkBuildManifest.JavaSdk buildManifestJavaSdk = buildManifest.getJavaSdk();
+        if (buildManifestJavaSdk != null) {
+            setJavaSdk(new JavaSdk());
+            getJavaSdk().setDeploymentOption(buildManifestJavaSdk.getDeploymentOption());
+
+            String localPath = buildManifestJavaSdk.getPath().replace('\\', '/');
+            localPath = localPath.substring(localPath.lastIndexOf(JAVA_SDK_SOURCE_ROOT));
+            File javaSdkBuildDirectory = new File(buildDirectory.getPath(), "javasdk/" + localPath);
+            copyFiles(new File(relativeRoot.getPath(), buildManifestJavaSdk.getPath()), javaSdkBuildDirectory);
+        }
+
+        VpkBuildManifest.WebSdk webSdk = buildManifest.getWebSdk();
+        if (webSdk != null && webSdk.getDistributions() != null) {
+            if (buildManifestJavaSdk == null) {
+                setJavaSdk(new JavaSdk());
+                getJavaSdk().setDeploymentOption(JavaSdk.DeploymentOption.INCREMENTAL);
+            }
+
+            for (VpkBuildManifest.WebSdk.Distribution distribution : webSdk.getDistributions()) {
+                if (distribution.getShell() != null) {
+                    File shell = new File(relativeRoot.getPath(), distribution.getShell());
+                    if (shell.exists()) {
+                        try {
+                            ProcessBuilder shellProcessBuilder = new ProcessBuilder("sh", shell.getName());
+                            shellProcessBuilder.directory(shell.getParentFile());
+                            shellProcessBuilder.start();
+                        } catch (IOException failure) {
+                            logger.error(failure.getMessage(), failure);
+                        }
+                    }
+                }
+
+                File distributionDirectory = new File(buildDirectory.getPath(), "websdk/" + distribution.getName());
+                makeDirectories(distributionDirectory);
+
+                copyFiles(new File(relativeRoot.getPath(), distribution.getPath()),
+                        new File(distributionDirectory.getPath(), "dist"));
+                copyFiles(new File(relativeRoot.getPath(), distribution.getManifest()),
+                        new File(distributionDirectory.getPath(), "distribution-manifest.json"));
+            }
+        }
+    }
+
+    /**
+     * Outcome of planning or building an unordered package.
+     */
+    public static final class UnorderedBuildResult {
+
+        /** The built VPK, or {@code null} if nothing was built. */
+        private final File vpkFile;
+        private final UnorderedPackageLayout.Plan plan;
+        private final List<String> errors;
+
+        /**
+         * Creates a result whose errors are {@code extraErrors} followed by the plan's own errors.
+         *
+         * @param vpkFile the built VPK, or {@code null} if nothing was built
+         * @param plan the layout plan
+         * @param extraErrors errors found outside the layout plan, such as unresolved paths
+         */
+        UnorderedBuildResult(File vpkFile, UnorderedPackageLayout.Plan plan, List<String> extraErrors) {
+            this.vpkFile = vpkFile;
+            this.plan = plan;
+            List<String> allErrors = new ArrayList<>(extraErrors);
+            allErrors.addAll(plan.errors());
+            this.errors = List.copyOf(allErrors);
+        }
+
+        /**
+         * Returns the built VPK.
+         *
+         * @return the built VPK, or {@code null} if nothing was built
+         */
+        public File getVpkFile() {
+            return vpkFile;
+        }
+
+        /**
+         * Returns the layout plan the build used.
+         *
+         * @return the layout plan
+         */
+        public UnorderedPackageLayout.Plan getPlan() {
+            return plan;
+        }
+
+        /**
+         * Returns the errors that block the build.
+         *
+         * @return every blocking error (path resolution and layout validation)
+         */
+        public List<String> getErrors() {
+            return errors;
+        }
+
+        /**
+         * Returns the plan's warnings.
+         *
+         * @return non-blocking warnings
+         */
+        public List<String> getWarnings() {
+            return plan.warnings();
+        }
+
+        /**
+         * Reports whether the build is blocked.
+         *
+         * @return {@code true} if the package must not be built
+         */
+        public boolean hasErrors() {
+            return !errors.isEmpty();
+        }
     }
 
     /**
@@ -424,10 +832,10 @@ public class VaultPackage extends VaultModel {
             JobStatusResponse importStatusResponse = getJobStatusWithRetry(
                     importJobResponse.getJobId(), progressConsumer, "Import");
 
-            String importStatus = importStatusResponse.getData().getStatus();
-            if (!TERMINAL_JOB_STATUSES.contains(importStatus)) {
+            if (!confirmJobFinished(importStatusResponse, importJobResponse.getJobId(), "Import", deploymentResult)) {
                 return deploymentResult;
             }
+            String importStatus = importStatusResponse.getData().getStatus();
 
             progressConsumer.accept(new ProgressResult("Checking Deployment Status"));
 
@@ -476,7 +884,7 @@ public class VaultPackage extends VaultModel {
             JobStatusResponse deployStatusResponse = getJobStatusWithRetry(
                     deployJobResponse.getJobId(), progressConsumer, "Deployment");
 
-            if (!TERMINAL_JOB_STATUSES.contains(deployStatusResponse.getData().getStatus())) {
+            if (!confirmJobFinished(deployStatusResponse, deployJobResponse.getJobId(), "Deployment", deploymentResult)) {
                 return deploymentResult;
             }
 
@@ -484,11 +892,17 @@ public class VaultPackage extends VaultModel {
                     .newRequest(ConfigurationMigrationRequest.class)
                     .retrievePackageDeployResults(packageId);
 
+            if (deployResults.isFailure() || deployResults.getResponseDetails() == null) {
+                deploymentResult.addErrorMessage("Vault API failed to return the deployment results: "
+                        + deployResults.getResponseMessage());
+                return deploymentResult;
+            }
+
             recordDeploymentOutcome(deployResults, packageFile, progressConsumer, deploymentResult);
 
-        } catch (Exception e) {
-            logger.error("Exception during deployment", e);
-            deploymentResult.addErrorMessage("Exception during deployment: " + e.getMessage());
+        } catch (Exception failure) {
+            logger.error("Exception during deployment", failure);
+            deploymentResult.addErrorMessage("Exception during deployment: " + failure.getMessage());
         }
         return deploymentResult;
     }
@@ -543,7 +957,7 @@ public class VaultPackage extends VaultModel {
         String friendlyMessage = "Package " + packageName + " has " + statusSuffix + ".";
         progressConsumer.accept(new ProgressResult(friendlyMessage));
 
-        String deployedCount = stringValue(details.get("deployed"), "0");
+        String deployedCount = readDeployedCount(details);
         String failedCount = stringValue(details.get("failed"), "0");
         String warningsCount = stringValue(details.get("deployed_with_warnings"), "0");
 
@@ -591,8 +1005,8 @@ public class VaultPackage extends VaultModel {
             severity.hasErrors = true;
             return "encountered an error";
         }
-        String lower = status.toLowerCase();
-        if (lower.contains("error") || lower.contains("fail")) {
+        String lowerCaseStatus = status.toLowerCase();
+        if (lowerCaseStatus.contains("error") || lowerCaseStatus.contains("fail")) {
             severity.hasErrors = true;
         }
         return "finished with status: " + status.replace("__v", "").replace("_", " ");
@@ -641,24 +1055,24 @@ public class VaultPackage extends VaultModel {
                 continue;
             }
 
-            for (Object rawComp : components) {
-                String compStatus = readField(rawComp, "status");
-                String compMessage = readField(rawComp, "response_message");
-                String compName = readField(rawComp, "name");
-                String compType = readField(rawComp, "type");
+            for (Object rawComponent : components) {
+                String componentStatus = readField(rawComponent, "status");
+                String componentMessage = readField(rawComponent, "response_message");
+                String componentName = readField(rawComponent, "name");
+                String componentType = readField(rawComponent, "type");
 
-                if (compMessage == null || compMessage.isEmpty() || "SUCCESS".equalsIgnoreCase(compMessage)) {
+                if (componentMessage == null || componentMessage.isEmpty() || "SUCCESS".equalsIgnoreCase(componentMessage)) {
                     continue;
                 }
 
-                String detailedMsg = compName + " (" + compType + "): " + compMessage;
-                if (PACKAGE_STATUS_FAILED.equalsIgnoreCase(compStatus)) {
-                    deploymentResult.addErrorMessage(detailedMsg);
-                } else if (PACKAGE_STATUS_WARNINGS.equalsIgnoreCase(compStatus)
-                        || compMessage.toLowerCase().contains("warning")) {
-                    deploymentResult.addWarnMessage(detailedMsg);
+                String detailedMessage = componentName + " (" + componentType + "): " + componentMessage;
+                if (PACKAGE_STATUS_FAILED.equalsIgnoreCase(componentStatus)) {
+                    deploymentResult.addErrorMessage(detailedMessage);
+                } else if (PACKAGE_STATUS_WARNINGS.equalsIgnoreCase(componentStatus)
+                        || componentMessage.toLowerCase().contains("warning")) {
+                    deploymentResult.addWarnMessage(detailedMessage);
                 } else {
-                    deploymentResult.addInfoMessage(detailedMsg);
+                    deploymentResult.addInfoMessage(detailedMessage);
                 }
             }
         }
@@ -690,7 +1104,7 @@ public class VaultPackage extends VaultModel {
      */
     private static String readField(Object container, String key) {
         Object value = readObject(container, key);
-        return value instanceof String s ? s : null;
+        return value instanceof String text ? text : null;
     }
 
     /**
@@ -722,21 +1136,35 @@ public class VaultPackage extends VaultModel {
     }
 
     /**
+     * Number of deployed steps from a deploy results response. VAPIL maps the response's
+     * {@code deployed} value to {@code getDeployedComponents()} and stores it under the key
+     * {@code deployed_components}, so {@code details.get("deployed")} is always empty.
+     *
+     * @param details the deploy results details
+     * @return the deployed count, or {@code "0"} if Vault returned none
+     */
+    static String readDeployedCount(PackageDeploymentResultsResponse.ResponseDetails details) {
+        Integer deployed = details.getDeployedComponents();
+        return deployed != null ? String.valueOf(deployed) : stringValue(details.get("deployed"), "0");
+    }
+
+    /**
      * Retrieves the status of a Vault job, retrying if necessary.
      *
      * @param jobId            the ID of the job to poll
      * @param progressConsumer callback for progress updates
      * @param jobType          a label for the job type (e.g., "Import", "Deployment")
-     * @return the final {@link JobStatusResponse}, or {@code null} if an error occurred
+     * @return the last {@link JobStatusResponse} read, which may still be running if polling ran out;
+     *         {@code null} if the wait was interrupted
      */
     private JobStatusResponse getJobStatusWithRetry(int jobId,
                                                     Consumer<ProgressResult> progressConsumer,
                                                     String jobType) {
         try {
             Thread.sleep(1000);
-        } catch (InterruptedException e) {
+        } catch (InterruptedException interruption) {
             Thread.currentThread().interrupt();
-            logger.error(e.getMessage());
+            logger.error(interruption.getMessage());
         }
 
         JobStatusResponse jobStatusResponse = null;
@@ -748,11 +1176,41 @@ public class VaultPackage extends VaultModel {
             progressConsumer.accept(new ProgressResult("Checking job status for Job ID = " + jobId));
             jobStatusResponse = vaultClient.newRequest(JobRequest.class).retrieveJobStatus(jobId);
 
-            if (TERMINAL_JOB_STATUSES.contains(jobStatusResponse.getData().getStatus())) {
+            String status = jobStatusResponse.getData() != null ? jobStatusResponse.getData().getStatus() : null;
+            if (status != null && (TERMINAL_JOB_STATUSES.contains(status) || STOPPED_JOB_STATUSES.contains(status))) {
                 return jobStatusResponse;
             }
         }
         return jobStatusResponse;
+    }
+
+    /**
+     * Checks that a polled job finished, and otherwise records why it did not: a job Vault stopped
+     * is an error, and a job still running when polling ended (or when the wait was interrupted)
+     * is a warning that points the user to Vault for the result.
+     *
+     * @param jobStatusResponse the last status read for the job, or {@code null} if polling was interrupted
+     * @param jobId             the job ID
+     * @param jobType           a label for the job type, for example "Import"
+     * @param deploymentResult  the result that receives the error or warning
+     * @return {@code true} if the job reached a finished status
+     */
+    static boolean confirmJobFinished(JobStatusResponse jobStatusResponse, int jobId, String jobType,
+                                      DeploymentResult deploymentResult) {
+        String status = jobStatusResponse != null && jobStatusResponse.getData() != null
+                ? jobStatusResponse.getData().getStatus()
+                : null;
+        if (status != null && TERMINAL_JOB_STATUSES.contains(status)) {
+            return true;
+        }
+        if (status != null && STOPPED_JOB_STATUSES.contains(status)) {
+            deploymentResult.addErrorMessage("Vault stopped the " + jobType.toLowerCase(Locale.ROOT)
+                    + " job (Job ID " + jobId + ") with status " + status + ".");
+        } else {
+            deploymentResult.addWarnMessage("Vault is still running the " + jobType.toLowerCase(Locale.ROOT)
+                    + " job (Job ID " + jobId + "). Check Admin > Deployment > Inbound Packages for the result.");
+        }
+        return false;
     }
 
     /**
@@ -771,7 +1229,7 @@ public class VaultPackage extends VaultModel {
                 Thread.sleep(1000);
             }
             return true;
-        } catch (InterruptedException e) {
+        } catch (InterruptedException interruption) {
             Thread.currentThread().interrupt();
             return false;
         }
@@ -792,7 +1250,7 @@ public class VaultPackage extends VaultModel {
      *
      * @param directory the directory containing the components
      */
-    private void prepVpkFiles(File directory) {
+    private void prepareVpkFiles(File directory) {
         List<File> files = getVpkFiles(directory);
         if (files == null) {
             return;
@@ -803,15 +1261,15 @@ public class VaultPackage extends VaultModel {
                 String fileName = componentFile.getName();
                 String componentName = fileName.substring(0, fileName.lastIndexOf("."));
                 String md5 = Checksum.getMd5(componentFile);
-                String lower = fileName.toLowerCase();
+                String lowerCaseName = fileName.toLowerCase();
 
-                if (lower.endsWith(".mdl")) {
-                    prepMdlFile(componentFile, componentName, md5);
-                } else if (lower.endsWith(".csv")) {
-                    prepCsvFile(componentFile, md5);
+                if (lowerCaseName.endsWith(".mdl")) {
+                    prepareMdlFile(componentFile, componentName, md5);
+                } else if (lowerCaseName.endsWith(".csv")) {
+                    prepareCsvFile(componentFile, md5);
                 }
-            } catch (IOException e) {
-                logger.error(e.getMessage(), e);
+            } catch (IOException failure) {
+                logger.error(failure.getMessage(), failure);
             }
         }
     }
@@ -824,12 +1282,12 @@ public class VaultPackage extends VaultModel {
      * @param md5           the MD5 checksum of the file
      * @throws IOException if file access fails
      */
-    private void prepMdlFile(File componentFile, String componentName, String md5) throws IOException {
+    private void prepareMdlFile(File componentFile, String componentName, String md5) throws IOException {
         String content = new String(Files.readAllBytes(componentFile.toPath()), StandardCharsets.UTF_8);
         if (isMultiMdl(content)) {
-            prepMultiMdlManifest(componentFile, componentName, md5);
+            prepareMultiMdlManifest(componentFile, componentName, md5);
         } else {
-            prepSingleMdlChecksum(componentFile, componentName, md5);
+            prepareSingleMdlChecksum(componentFile, componentName, md5);
         }
     }
 
@@ -841,7 +1299,7 @@ public class VaultPackage extends VaultModel {
      * @param md5           the MD5 checksum of the file
      * @throws IOException if file access fails
      */
-    private void prepMultiMdlManifest(File componentFile, String componentName, String md5) throws IOException {
+    private void prepareMultiMdlManifest(File componentFile, String componentName, String md5) throws IOException {
         File md5File = replaceExtension(componentFile, ".md5");
         if (md5File.exists()) {
             md5File.delete();
@@ -878,7 +1336,7 @@ public class VaultPackage extends VaultModel {
      * @param md5           the MD5 checksum of the file
      * @throws IOException if file access fails
      */
-    private void prepSingleMdlChecksum(File componentFile, String componentName, String md5) throws IOException {
+    private void prepareSingleMdlChecksum(File componentFile, String componentName, String md5) throws IOException {
         File md5File = new File(componentFile.getParent(), componentName + ".md5");
         String validContent = md5 + " " + componentName;
 
@@ -904,7 +1362,7 @@ public class VaultPackage extends VaultModel {
      * @param md5           the MD5 checksum of the file
      * @throws IOException if file access fails
      */
-    private void prepCsvFile(File componentFile, String md5) throws IOException {
+    private void prepareCsvFile(File componentFile, String md5) throws IOException {
         File xmlFile = replaceExtension(componentFile, ".xml");
         CsvManifest csvManifest;
         if (xmlFile.exists()) {
@@ -951,7 +1409,8 @@ public class VaultPackage extends VaultModel {
     }
 
     /**
-     * Heuristically determines if an MDL file contains multiple commands.
+     * Heuristically determines if an MDL file contains multiple commands: removes all whitespace and
+     * counts command verbs that start the text or follow a {@code ;}.
      *
      * @param mdl the MDL content to analyze
      * @return {@code true} if multiple commands are detected; {@code false} otherwise
@@ -960,10 +1419,10 @@ public class VaultPackage extends VaultModel {
         if (mdl == null) {
             return false;
         }
-        String testMdl = ";" + StringUtils.normalizeSpace(mdl).replace(" ", "");
+        String compactMdl = ";" + StringUtils.normalizeSpace(mdl).replace(" ", "");
         int commandCount = 0;
         for (MdlResponse.CommandType commandType : MdlResponse.CommandType.values()) {
-            commandCount += StringUtils.countMatches(testMdl, ";" + commandType.getValue());
+            commandCount += StringUtils.countMatches(compactMdl, ";" + commandType.getValue());
         }
         return commandCount > 1;
     }
@@ -989,14 +1448,18 @@ public class VaultPackage extends VaultModel {
         try {
             makeDirectories(target.getParentFile());
             Files.copy(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException e) {
-            logger.error(e.getMessage(), e);
+        } catch (IOException failure) {
+            logger.error(failure.getMessage(), failure);
         }
     }
 
     /** Tracker for the highest severity level encountered during deployment. */
     private static final class Severity {
+
+        /** Whether any error was seen; errors take precedence over warnings. */
         boolean hasErrors;
+
+        /** Whether any warning was seen. */
         boolean hasWarnings;
     }
 

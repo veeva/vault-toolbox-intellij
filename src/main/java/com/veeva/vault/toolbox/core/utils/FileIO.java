@@ -40,6 +40,9 @@ public final class FileIO {
 
 	private static final int BUFFER_SIZE = 1024;
 
+	/**
+	 * Prevents instantiation of this static utility class.
+	 */
 	private FileIO() {
 	}
 
@@ -95,8 +98,8 @@ public final class FileIO {
 			return walk.map(Path::toString)
 					.filter(file -> fileExtensions == null || endsWith(new File(file), fileExtensions))
 					.collect(Collectors.toList());
-		} catch (IOException e) {
-			logger.error(e.getMessage());
+		} catch (IOException exception) {
+			logger.error(exception.getMessage());
 			return null;
 		}
 	}
@@ -114,8 +117,8 @@ public final class FileIO {
 			return walk.map(Path::toString)
 					.filter(file -> endsWith(new File(file), extension))
 					.collect(Collectors.toList());
-		} catch (IOException e) {
-			logger.error(e.getMessage());
+		} catch (IOException exception) {
+			logger.error(exception.getMessage());
 			return null;
 		}
 	}
@@ -142,8 +145,8 @@ public final class FileIO {
 				files.add(source);
 			}
 			return files;
-		} catch (Exception e) {
-			logger.error(e.getMessage());
+		} catch (Exception exception) {
+			logger.error(exception.getMessage());
 			return null;
 		}
 	}
@@ -170,8 +173,8 @@ public final class FileIO {
 				files.add(source);
 			}
 			return files;
-		} catch (Exception e) {
-			logger.error(e.getMessage());
+		} catch (Exception exception) {
+			logger.error(exception.getMessage());
 			return null;
 		}
 	}
@@ -196,8 +199,8 @@ public final class FileIO {
 			}
 			logger.debug("URL: " + resourcePath);
 			return IOUtils.toByteArray(stream);
-		} catch (Exception e) {
-			logger.error(e.getMessage());
+		} catch (Exception exception) {
+			logger.error(exception.getMessage());
 			return null;
 		}
 	}
@@ -225,8 +228,8 @@ public final class FileIO {
 				logger.debug("MKDIR: " + directory);
 				directory.mkdirs();
 			}
-		} catch (Exception e) {
-			logger.error(e.getMessage());
+		} catch (Exception exception) {
+			logger.error(exception.getMessage());
 		}
 	}
 
@@ -239,33 +242,33 @@ public final class FileIO {
 	 * @param outputDirectory the directory to extract into
 	 */
 	public static void unzipFiles(File zipFile, File outputDirectory) {
-		try (ZipInputStream zis = new ZipInputStream(new FileInputStream(zipFile.getAbsolutePath()))) {
+		try (ZipInputStream zipInputStream = new ZipInputStream(new FileInputStream(zipFile.getAbsolutePath()))) {
 			byte[] buffer = new byte[BUFFER_SIZE];
 			Path outputRoot = outputDirectory.toPath().normalize();
-			ZipEntry zipEntry = zis.getNextEntry();
+			ZipEntry zipEntry = zipInputStream.getNextEntry();
 			while (zipEntry != null) {
 				File newFile = new File(outputDirectory, zipEntry.getName());
 				if (!newFile.toPath().normalize().startsWith(outputRoot)) {
 					logger.warn("SKIP: entry outside target directory: " + zipEntry.getName());
-					zipEntry = zis.getNextEntry();
+					zipEntry = zipInputStream.getNextEntry();
 					continue;
 				}
 				makeDirectories(newFile.getParentFile());
 
 				if (!zipEntry.isDirectory()) {
-					try (FileOutputStream fos = new FileOutputStream(newFile)) {
-						int len;
-						while ((len = zis.read(buffer)) > 0) {
-							fos.write(buffer, 0, len);
+					try (FileOutputStream fileOutputStream = new FileOutputStream(newFile)) {
+						int bytesRead;
+						while ((bytesRead = zipInputStream.read(buffer)) > 0) {
+							fileOutputStream.write(buffer, 0, bytesRead);
 						}
 					}
 				}
 				logger.info("UNZIP: " + newFile.getAbsolutePath());
-				zipEntry = zis.getNextEntry();
+				zipEntry = zipInputStream.getNextEntry();
 			}
-			zis.closeEntry();
-		} catch (IOException e) {
-			logger.error(e.getMessage());
+			zipInputStream.closeEntry();
+		} catch (IOException exception) {
+			logger.error(exception.getMessage());
 		}
 	}
 
@@ -366,8 +369,8 @@ public final class FileIO {
 		try {
 			makeDirectories(outputFile.getParentFile());
 			Files.write(outputFile.toPath(), fileContent);
-		} catch (Exception e) {
-			logger.error(e.getMessage());
+		} catch (Exception exception) {
+			logger.error(exception.getMessage());
 		}
 	}
 
@@ -397,8 +400,8 @@ public final class FileIO {
 				rowCount++;
 			}
 			return rowCount;
-		} catch (Exception e) {
-			logger.error(e.getMessage());
+		} catch (Exception exception) {
+			logger.error(exception.getMessage());
 			return 0;
 		}
 	}
@@ -415,8 +418,8 @@ public final class FileIO {
 		}
 		try {
 			return Files.readAllBytes(inputFile.toPath());
-		} catch (IOException e) {
-			logger.error(e.getMessage());
+		} catch (IOException exception) {
+			logger.error(exception.getMessage());
 			return null;
 		}
 	}

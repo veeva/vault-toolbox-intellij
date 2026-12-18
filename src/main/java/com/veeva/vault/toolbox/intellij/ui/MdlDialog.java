@@ -25,21 +25,36 @@ public class MdlDialog extends DialogWrapper {
         private final String label;
         private final String typeName;
 
+        /**
+         * Creates an MDL action type.
+         *
+         * @param typeName the internal name of the action
+         * @param label the text shown on the dialog's confirm button
+         */
         ActionType(String typeName, String label) {
             this.typeName = typeName;
             this.label = label;
         }
 
+        /**
+         * Returns the internal name of the action.
+         *
+         * @return the type name
+         */
         public String getTypeName() {
             return typeName;
         }
 
+        /**
+         * Returns the text shown on the dialog's confirm button.
+         *
+         * @return the button label
+         */
         public String getLabel() {
             return label;
         }
     }
 
-    private final ToolboxProject toolboxProject;
     private final ActionType actionType;
 
     /**
@@ -50,7 +65,6 @@ public class MdlDialog extends DialogWrapper {
      */
     public MdlDialog(ToolboxProject toolboxProject, ActionType actionType) {
         super(toolboxProject.getProject(), false);
-        this.toolboxProject = toolboxProject;
         this.actionType = actionType;
         
         setTitle("MDL Refresh Warning");
@@ -59,6 +73,11 @@ public class MdlDialog extends DialogWrapper {
         init();
     }
 
+    /**
+     * Applies the default dialog validation; the warning has no inputs to check.
+     *
+     * @return the validation result from the superclass
+     */
     @Override
     protected @Nullable ValidationInfo doValidate() {
         return super.doValidate();

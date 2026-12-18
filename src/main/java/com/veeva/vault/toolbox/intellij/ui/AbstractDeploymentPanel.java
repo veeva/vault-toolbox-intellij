@@ -54,19 +54,21 @@ public abstract class AbstractDeploymentPanel<T> extends JBPanel<AbstractDeploym
      */
     protected void initUI() {
         tableModel = new DefaultTableModel(getColumnNames(), 0) {
+            /** Reports the first column as Boolean for checkboxes and the presence columns as Icon. */
             @Override
             public Class<?> getColumnClass(int columnIndex) {
                 if (columnIndex == 0) {
                     return Boolean.class;
                 }
-                String colName = getColumnName(columnIndex);
-                if ("Vault".equals(colName) || "Local".equals(colName) || "Loc".equals(colName) || "VPK".equals(colName) || 
-                    "Components".equals(colName) || "SDK".equals(colName) || "WebSDK".equals(colName)) {
+                String columnName = getColumnName(columnIndex);
+                if ("Vault".equals(columnName) || "Local".equals(columnName) || "Loc".equals(columnName) || "VPK".equals(columnName) || 
+                    "Components".equals(columnName) || "SDK".equals(columnName) || "WebSDK".equals(columnName)) {
                     return Icon.class;
                 }
                 return super.getColumnClass(columnIndex);
             }
 
+            /** Allows editing only the selection checkbox column. */
             @Override
             public boolean isCellEditable(int row, int column) {
                 return column == 0;
@@ -74,6 +76,7 @@ public abstract class AbstractDeploymentPanel<T> extends JBPanel<AbstractDeploym
         };
 
         deploymentTable = new JBTable(tableModel);
+        deploymentTable.getEmptyText().setText(getEmptyTableText());
         deploymentTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
         deploymentTable.setAutoCreateRowSorter(true);
 
@@ -84,10 +87,14 @@ public abstract class AbstractDeploymentPanel<T> extends JBPanel<AbstractDeploym
         final Set<Integer> dragModifiedRows = new HashSet<>();
 
         deploymentTable.addMouseListener(new MouseAdapter() {
+            /**
+             * Starts a drag-select on a left press over a row, remembering the start row and
+             * choosing the opposite of that row's current checkbox state as the state to apply.
+             */
             @Override
-            public void mousePressed(MouseEvent e) {
-                if (SwingUtilities.isRightMouseButton(e)) return;
-                int row = deploymentTable.rowAtPoint(e.getPoint());
+            public void mousePressed(MouseEvent event) {
+                if (SwingUtilities.isRightMouseButton(event)) return;
+                int row = deploymentTable.rowAtPoint(event.getPoint());
                 if (row >= 0) {
                     int modelRow = deploymentTable.convertRowIndexToModel(row);
                     Boolean current = (Boolean) tableModel.getValueAt(modelRow, 0);
@@ -99,8 +106,9 @@ public abstract class AbstractDeploymentPanel<T> extends JBPanel<AbstractDeploym
                 }
             }
 
+            /** Ends the drag-select and forgets the rows it touched. */
             @Override
-            public void mouseReleased(MouseEvent e) {
+            public void mouseReleased(MouseEvent event) {
                 isDragging[0] = false;
                 dragStartRow[0] = -1;
                 dragOriginalStates.clear();
@@ -109,23 +117,25 @@ public abstract class AbstractDeploymentPanel<T> extends JBPanel<AbstractDeploym
         });
 
         deploymentTable.addMouseListener(new MouseAdapter() {
+            /** Opens the context menu when the press is the platform's popup trigger. */
             @Override
-            public void mousePressed(MouseEvent e) {
-                if (e.isPopupTrigger()) showContextMenu(e);
+            public void mousePressed(MouseEvent event) {
+                if (event.isPopupTrigger()) showContextMenu(event);
             }
 
+            /** Opens the context menu when the release is the platform's popup trigger. */
             @Override
-            public void mouseReleased(MouseEvent e) {
-                if (e.isPopupTrigger()) showContextMenu(e);
+            public void mouseReleased(MouseEvent event) {
+                if (event.isPopupTrigger()) showContextMenu(event);
             }
 
             /**
              * Ensures the right-clicked row is checked, then displays the action group as a context menu.
              *
-             * @param e The mouse event that triggered the context menu.
+             * @param event The mouse event that triggered the context menu.
              */
-            private void showContextMenu(MouseEvent e) {
-                int row = deploymentTable.rowAtPoint(e.getPoint());
+            private void showContextMenu(MouseEvent event) {
+                int row = deploymentTable.rowAtPoint(event.getPoint());
                 if (row < 0) return;
                 int modelRow = deploymentTable.convertRowIndexToModel(row);
                 if (!Boolean.TRUE.equals((Boolean) tableModel.getValueAt(modelRow, 0))) {
@@ -134,17 +144,21 @@ public abstract class AbstractDeploymentPanel<T> extends JBPanel<AbstractDeploym
                 ActionPopupMenu popupMenu = ActionManager.getInstance()
                         .createActionPopupMenu("DeploymentContext", actionGroup);
                 popupMenu.setTargetComponent(AbstractDeploymentPanel.this);
-                popupMenu.getComponent().show(deploymentTable, e.getX(), e.getY());
+                popupMenu.getComponent().show(deploymentTable, event.getX(), event.getY());
             }
         });
 
         deploymentTable.addMouseMotionListener(new MouseAdapter() {
+            /**
+             * Applies the drag-select state to every row between the start row and the row under
+             * the pointer, and restores the original state of rows that fall out of that range.
+             */
             @Override
-            public void mouseDragged(MouseEvent e) {
+            public void mouseDragged(MouseEvent event) {
                 if (!isDragging[0] || dragStartRow[0] < 0) return;
-                int currentRow = deploymentTable.rowAtPoint(e.getPoint());
+                int currentRow = deploymentTable.rowAtPoint(event.getPoint());
                 if (currentRow < 0) {
-                    currentRow = e.getY() < 0 ? 0 : deploymentTable.getRowCount() - 1;
+                    currentRow = event.getY() < 0 ? 0 : deploymentTable.getRowCount() - 1;
                 }
                 if (currentRow < 0) return;
 
@@ -152,18 +166,18 @@ public abstract class AbstractDeploymentPanel<T> extends JBPanel<AbstractDeploym
                 int rangeMax = Math.max(dragStartRow[0], currentRow);
 
                 Set<Integer> toRestore = new HashSet<>(dragModifiedRows);
-                for (int r = rangeMin; r <= rangeMax; r++) toRestore.remove(r);
-                for (int r : toRestore) {
-                    tableModel.setValueAt(dragOriginalStates.get(r), deploymentTable.convertRowIndexToModel(r), 0);
-                    dragModifiedRows.remove(r);
-                    dragOriginalStates.remove(r);
+                for (int viewRow = rangeMin; viewRow <= rangeMax; viewRow++) toRestore.remove(viewRow);
+                for (int viewRow : toRestore) {
+                    tableModel.setValueAt(dragOriginalStates.get(viewRow), deploymentTable.convertRowIndexToModel(viewRow), 0);
+                    dragModifiedRows.remove(viewRow);
+                    dragOriginalStates.remove(viewRow);
                 }
 
-                for (int r = rangeMin; r <= rangeMax; r++) {
-                    int modelRow = deploymentTable.convertRowIndexToModel(r);
-                    if (!dragModifiedRows.contains(r)) {
-                        dragOriginalStates.put(r, (Boolean) tableModel.getValueAt(modelRow, 0));
-                        dragModifiedRows.add(r);
+                for (int viewRow = rangeMin; viewRow <= rangeMax; viewRow++) {
+                    int modelRow = deploymentTable.convertRowIndexToModel(viewRow);
+                    if (!dragModifiedRows.contains(viewRow)) {
+                        dragOriginalStates.put(viewRow, (Boolean) tableModel.getValueAt(modelRow, 0));
+                        dragModifiedRows.add(viewRow);
                     }
                     tableModel.setValueAt(dragSelectState[0], modelRow, 0);
                 }
@@ -184,10 +198,11 @@ public abstract class AbstractDeploymentPanel<T> extends JBPanel<AbstractDeploym
 
         JTableHeader header = deploymentTable.getTableHeader();
         header.addMouseListener(new MouseAdapter() {
+            /** Toggles every row's checkbox on or off when the Select column header is clicked. */
             @Override
-            public void mouseClicked(MouseEvent e) {
-                int col = header.columnAtPoint(e.getPoint());
-                if (col == 0) {
+            public void mouseClicked(MouseEvent event) {
+                int columnIndex = header.columnAtPoint(event.getPoint());
+                if (columnIndex == 0) {
                     allSelected = !allSelected;
                     for (int i = 0; i < tableModel.getRowCount(); i++) {
                         tableModel.setValueAt(allSelected, i, 0);
@@ -213,6 +228,15 @@ public abstract class AbstractDeploymentPanel<T> extends JBPanel<AbstractDeploym
      * @return An array of column names.
      */
     protected abstract String[] getColumnNames();
+
+    /**
+     * The text shown in the table when it has no rows.
+     *
+     * @return the empty table text
+     */
+    protected String getEmptyTableText() {
+        return "No packages";
+    }
 
     /**
      * Configures the column widths for the given table.

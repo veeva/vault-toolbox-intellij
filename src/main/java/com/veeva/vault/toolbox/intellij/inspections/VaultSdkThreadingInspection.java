@@ -34,10 +34,19 @@ public class VaultSdkThreadingInspection extends AbstractBaseJavaLocalInspection
             "sleep", "yield", "interrupted", "currentThread"
     );
 
+    /**
+     * Builds a visitor that reports threading classes, {@code Thread} subclasses, static {@code Thread} calls and {@code synchronized} code, but only in projects with the Vault Java SDK on the
+     * classpath.
+     *
+     * @param holder     the collector that receives the reported problems
+     * @param isOnTheFly whether the inspection runs in the editor rather than in batch mode
+     * @return the Java element visitor
+     */
     @Override
     public @NotNull PsiElementVisitor buildVisitor(@NotNull ProblemsHolder holder, boolean isOnTheFly) {
         return new JavaElementVisitor() {
 
+            /** Reports imports of {@code Thread}, {@code ThreadLocal} or anything in {@code java.util.concurrent}. */
             @Override
             public void visitImportStatement(@NotNull PsiImportStatement statement) {
                 if (!VaultSdkUtils.isVaultSdkProject(statement)) return;
@@ -49,34 +58,37 @@ public class VaultSdkThreadingInspection extends AbstractBaseJavaLocalInspection
                 }
             }
 
+            /** Reports an {@code extends} clause that names {@code java.lang.Thread}. */
             @Override
-            public void visitClass(@NotNull PsiClass aClass) {
-                if (!VaultSdkUtils.isVaultSdkProject(aClass)) return;
-                PsiReferenceList extendsList = aClass.getExtendsList();
+            public void visitClass(@NotNull PsiClass visitedClass) {
+                if (!VaultSdkUtils.isVaultSdkProject(visitedClass)) return;
+                PsiReferenceList extendsList = visitedClass.getExtendsList();
                 if (extendsList == null) return;
-                for (PsiJavaCodeReferenceElement ref : extendsList.getReferenceElements()) {
-                    PsiElement resolved = ref.resolve();
+                for (PsiJavaCodeReferenceElement reference : extendsList.getReferenceElements()) {
+                    PsiElement resolved = reference.resolve();
                     if (resolved instanceof PsiClass superClass
                             && "java.lang.Thread".equals(superClass.getQualifiedName())) {
-                        holder.registerProblem(ref, MESSAGE + " (extending Thread)");
+                        holder.registerProblem(reference, MESSAGE + " (extending Thread)");
                     }
                 }
             }
 
+            /** Reports {@code new} expressions that instantiate a forbidden threading class. */
             @Override
             public void visitNewExpression(@NotNull PsiNewExpression expression) {
                 if (!VaultSdkUtils.isVaultSdkProject(expression)) return;
-                PsiJavaCodeReferenceElement classRef = expression.getClassOrAnonymousClassReference();
-                if (classRef == null) return;
-                PsiElement resolved = classRef.resolve();
+                PsiJavaCodeReferenceElement classReference = expression.getClassOrAnonymousClassReference();
+                if (classReference == null) return;
+                PsiElement resolved = classReference.resolve();
                 if (resolved instanceof PsiClass psiClass) {
-                    String qName = psiClass.getQualifiedName();
-                    if (qName != null && FORBIDDEN_THREAD_CLASSES.contains(qName)) {
+                    String qualifiedName = psiClass.getQualifiedName();
+                    if (qualifiedName != null && FORBIDDEN_THREAD_CLASSES.contains(qualifiedName)) {
                         holder.registerProblem(expression, MESSAGE + " (" + psiClass.getName() + ")");
                     }
                 }
             }
 
+            /** Reports calls to {@code sleep}, {@code yield}, {@code interrupted} or {@code currentThread} on {@code java.lang.Thread}. */
             @Override
             public void visitMethodCallExpression(@NotNull PsiMethodCallExpression expression) {
                 if (!VaultSdkUtils.isVaultSdkProject(expression)) return;
@@ -91,6 +103,7 @@ public class VaultSdkThreadingInspection extends AbstractBaseJavaLocalInspection
                 }
             }
 
+            /** Reports the {@code synchronized} keyword of a synchronized block. */
             @Override
             public void visitSynchronizedStatement(@NotNull PsiSynchronizedStatement statement) {
                 if (!VaultSdkUtils.isVaultSdkProject(statement)) return;
@@ -98,6 +111,7 @@ public class VaultSdkThreadingInspection extends AbstractBaseJavaLocalInspection
                 holder.registerProblem(keyword != null ? keyword : statement, MESSAGE + " (synchronized block)");
             }
 
+            /** Reports the {@code synchronized} modifier of a synchronized method. */
             @Override
             public void visitMethod(@NotNull PsiMethod method) {
                 if (!VaultSdkUtils.isVaultSdkProject(method)) return;

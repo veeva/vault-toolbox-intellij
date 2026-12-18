@@ -23,16 +23,28 @@ import java.awt.*;
  */
 public class VaultShowSchemaInfoAction extends MdlEditorActionBase {
 
+    /**
+     * Enables the action when the caret is on a reference of a known kind.
+     *
+     * @param reference the reference at the caret, or {@code null}
+     * @return {@code true} if the reference has a kind other than {@link RefKind#NONE}
+     */
     @Override
-    protected boolean isEnabled(@Nullable MdlReferenceResolver.Ref ref) {
-        return ref != null && ref.kind != RefKind.NONE;
+    protected boolean isEnabled(@Nullable MdlReferenceResolver.Ref reference) {
+        return reference != null && reference.kind != RefKind.NONE;
     }
 
+    /**
+     * Generates the schema documentation for the element at the caret and shows it in a resizable
+     * popup, or shows an information message when no schema is loaded.
+     *
+     * @param event the action event
+     */
     @Override
-    public void actionPerformed(@NotNull AnActionEvent e) {
-        Project project = e.getProject();
-        Editor editor = editor(e);
-        PsiFile file = psiFile(e);
+    public void actionPerformed(@NotNull AnActionEvent event) {
+        Project project = event.getProject();
+        Editor editor = editor(event);
+        PsiFile file = psiFile(event);
         if (project == null || editor == null || file == null) {
             return;
         }

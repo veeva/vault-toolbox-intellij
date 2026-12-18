@@ -26,6 +26,15 @@ class MdlBlock extends AbstractBlock {
     private final SpacingBuilder spacingBuilder;
     private final Indent indent;
 
+    /**
+     * Creates a formatting block for an MDL AST node.
+     *
+     * @param node           the AST node this block covers
+     * @param wrap           the wrap applied to this block, may be {@code null}
+     * @param alignment      the alignment applied to this block, may be {@code null}
+     * @param spacingBuilder the spacing rules shared by every block in the file
+     * @param indent         the indent of this block relative to its parent
+     */
     protected MdlBlock(@NotNull ASTNode node, @Nullable Wrap wrap, @Nullable Alignment alignment,
                        SpacingBuilder spacingBuilder, Indent indent) {
         super(node, wrap, alignment);
@@ -33,6 +42,7 @@ class MdlBlock extends AbstractBlock {
         this.indent = indent;
     }
 
+    /** Builds one child block per non-whitespace child node, indenting those whose type starts a new indentation level. */
     @Override
     protected List<Block> buildChildren() {
         List<Block> blocks = new ArrayList<>();
@@ -45,12 +55,26 @@ class MdlBlock extends AbstractBlock {
         return blocks;
     }
 
+    /**
+     * Chooses the indent for a child node.
+     *
+     * @param child the child AST node
+     * @return a normal indent when the child type is in {@link MdlTokenSets#INDENT_TOKEN_TYPES},
+     * otherwise no indent
+     */
     private Indent buildChildIndent(ASTNode child) {
         return MdlTokenSets.INDENT_TOKEN_TYPES.contains(child.getElementType())
                 ? Indent.getNormalIndent()
                 : Indent.getNoneIndent();
     }
 
+    /**
+     * Returns the indent for a child typed at {@code newChildIndex}: a normal indent when this
+     * block's type is in {@link MdlTokenSets#INDENT_TOKEN_TYPES}, otherwise none.
+     *
+     * @param newChildIndex the index at which the new child is inserted (not used)
+     * @return the child attributes with the chosen indent and no alignment
+     */
     @Override
     public @NotNull ChildAttributes getChildAttributes(int newChildIndex) {
         Indent childIndent = MdlTokenSets.INDENT_TOKEN_TYPES.contains(getNode().getElementType())
@@ -59,16 +83,25 @@ class MdlBlock extends AbstractBlock {
         return new ChildAttributes(childIndent, null);
     }
 
+    /** Returns {@code true} when the node has no child nodes. */
     @Override
     public boolean isLeaf() {
         return getNode().getFirstChildNode() == null;
     }
 
+    /** Returns the indent given to this block by its parent. */
     @Override
     public Indent getIndent() {
         return indent;
     }
 
+    /**
+     * Returns the spacing between two adjacent child blocks from the shared spacing rules.
+     *
+     * @param child1 the left child block, may be {@code null}
+     * @param child2 the right child block
+     * @return the spacing to apply, or {@code null} to leave it unchanged
+     */
     @Nullable
     @Override
     public Spacing getSpacing(@Nullable Block child1, @NotNull Block child2) {

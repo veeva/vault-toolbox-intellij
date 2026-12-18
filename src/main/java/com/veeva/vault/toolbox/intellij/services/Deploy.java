@@ -1,5 +1,6 @@
 package com.veeva.vault.toolbox.intellij.services;
 
+import com.veeva.vault.toolbox.intellij.ui.FailureText;
 import com.veeva.vault.toolbox.intellij.ui.Message;
 import com.veeva.vault.vapil.api.model.response.MdlExecuteResponse;
 import com.veeva.vault.vapil.api.model.response.VaultResponse;
@@ -17,6 +18,9 @@ public final class Deploy {
 
 	private static final Logger logger = LoggerFactory.getLogger(Deploy.class);
 
+	/**
+	 * Prevents instantiation of this static utility class.
+	 */
 	private Deploy() {
 	}
 
@@ -91,9 +95,9 @@ public final class Deploy {
 					}
 				}
 			}
-			catch (Exception e) {
+			catch (Exception renderFailure) {
 				numErrors = 1;
-				message.append("exception = " + e.getMessage());
+				message.append("exception = " + FailureText.of(renderFailure));
 			}
 
 			if (numErrors > 0) {
@@ -106,8 +110,8 @@ public final class Deploy {
 				message.showInformation();
 			}
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 		}
 	}
 }

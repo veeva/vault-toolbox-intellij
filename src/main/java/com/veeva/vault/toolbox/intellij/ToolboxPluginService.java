@@ -63,8 +63,8 @@ public final class ToolboxPluginService implements Disposable {
             try {
                 DriverManager.deregisterDriver(driver);
                 logger.debug("Deregistered JDBC driver: {}", driver.getClass().getName());
-            } catch (Exception e) {
-                logger.warn("Failed to deregister JDBC driver: {}", driver.getClass().getName(), e);
+            } catch (Exception exception) {
+                logger.warn("Failed to deregister JDBC driver: {}", driver.getClass().getName(), exception);
             }
         }
     }

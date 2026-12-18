@@ -20,10 +20,20 @@ import java.util.List;
 public class MdlFoldingBuilder extends FoldingBuilderEx implements DumbAware {
     private static final int MAX_PLACEHOLDER_LENGTH = 40;
 
+    /**
+     * Walks the PSI tree and adds a fold region for every element whose type is in
+     * {@link MdlTokenSets#FOLDING_TOKEN_TYPES}.
+     *
+     * @param root     the root element of the file
+     * @param document the document being folded
+     * @param quick    whether only fast computations are allowed (not used)
+     * @return the fold regions found
+     */
     @Override
     public FoldingDescriptor @NotNull [] buildFoldRegions(@NotNull PsiElement root, @NotNull Document document, boolean quick) {
         List<FoldingDescriptor> descriptors = new ArrayList<>();
         root.accept(new PsiRecursiveElementWalkingVisitor() {
+            /** Adds a fold region for a foldable element, then continues into its children. */
             @Override
             public void visitElement(@NotNull PsiElement element) {
                 if (MdlTokenSets.FOLDING_TOKEN_TYPES.contains(element.getNode().getElementType())) {
@@ -54,6 +64,7 @@ public class MdlFoldingBuilder extends FoldingBuilderEx implements DumbAware {
         return text;
     }
 
+    /** Returns {@code false} so no MDL region is folded when a file opens. */
     @Override
     public boolean isCollapsedByDefault(@NotNull ASTNode astNode) {
         return false;

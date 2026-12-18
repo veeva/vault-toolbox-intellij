@@ -6,7 +6,9 @@ import com.intellij.openapi.project.Project;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBPanel;
 import com.intellij.ui.components.JBTabbedPane;
+import com.intellij.ui.components.JBTextField;
 import com.intellij.util.ui.JBUI;
+import com.veeva.vault.toolbox.intellij.credentials.CredentialLabels;
 import com.veeva.vault.toolbox.intellij.listeners.ConnectionListener;
 import com.veeva.vault.toolbox.intellij.metadata.MetadataService;
 import com.veeva.vault.toolbox.intellij.project.ToolboxProject;
@@ -16,11 +18,6 @@ import org.slf4j.LoggerFactory;
 
 import javax.swing.*;
 import java.awt.*;
-import com.veeva.vault.toolbox.intellij.settings.SavedCredential;
-import com.veeva.vault.toolbox.intellij.settings.AppSettings;
-import com.veeva.vault.toolbox.intellij.settings.Vault;
-import com.veeva.vault.toolbox.intellij.credentials.VaultCredentialManager;
-import java.util.Objects;
 
 /**
  * Main project-level panel for the Vault Toolbox plugin.
@@ -31,6 +28,8 @@ public class ToolboxProjectPanel extends JBPanel<ToolboxProjectPanel> {
 
     private final JBLabel currentVault = new JBLabel();
     private final ToolboxProject toolboxProject;
+    /** The API version at the right end of the bottom row, which opens the version picker. */
+    private final ApiVersionSelector apiVersionSelector;
     private final JButton logoutButton = new JButton();
     private JBPanel<?> mainPanel = new JBPanel<>();
     private JBTabbedPane navigationTabs = new JBTabbedPane();
@@ -44,7 +43,7 @@ public class ToolboxProjectPanel extends JBPanel<ToolboxProjectPanel> {
     private JPanel saveBanner;
     private JPanel bannerCards;
     private JLabel bannerMessageLabel;
-    private JTextField bannerLabelField;
+    private JBTextField bannerLabelField;
     private LoginPanel.PendingCredentialSave pendingSave;
 
     /**
@@ -55,12 +54,17 @@ public class ToolboxProjectPanel extends JBPanel<ToolboxProjectPanel> {
     public ToolboxProjectPanel(Project project) {
         super(new BorderLayout());
         this.toolboxProject = ToolboxProject.getInstance(project);
+        this.apiVersionSelector = new ApiVersionSelector(toolboxProject);
+        toolboxProject.addApiVersionListener(apiVersionSelector::refresh);
         this.add(getTopPanel(), BorderLayout.NORTH);
         this.add(getMainPanel(), BorderLayout.CENTER);
         this.add(getBottomPanel(), BorderLayout.SOUTH);
 
         MetadataService metadataService = MetadataService.getInstance(project);
         toolboxProject.addConnectionListener(new ConnectionListener() {
+            /**
+             * Refreshes the connection status and tells the metadata service the project connected.
+             */
             @Override
             public void connected() {
                 refreshStatus();
@@ -69,6 +73,9 @@ public class ToolboxProjectPanel extends JBPanel<ToolboxProjectPanel> {
                 }
             }
 
+            /**
+             * Refreshes the connection status and tells the metadata service the project disconnected.
+             */
             @Override
             public void disconnected() {
                 refreshStatus();
@@ -119,25 +126,33 @@ public class ToolboxProjectPanel extends JBPanel<ToolboxProjectPanel> {
                 bottomPanel.setVisible(false);
                 hideSaveBanner();
             }
+            apiVersionSelector.refresh();
             if (vaultInfoPanel != null) {
                 vaultInfoPanel.refreshVaultInfo();
             }
         }, ModalityState.any());
     }
 
+    /**
+     * Builds the banner shown under the tool window after a successful login. It has two layouts: a question with
+     * Update and Not Now for a login that matches a saved credential, and a single "Save as" row with a suggested
+     * label, Save, and Not Now for a new login.
+     *
+     * @return the banner
+     */
     private JPanel buildSaveBanner() {
         bannerMessageLabel = new JLabel();
-        bannerLabelField = new JTextField();
+        bannerLabelField = new JBTextField();
 
-        JButton yesButton = new JButton("Yes");
-        JButton noButton = new JButton("No");
-        yesButton.addActionListener(e -> onBannerYes());
-        noButton.addActionListener(e -> hideSaveBanner());
+        JButton updateButton = new JButton("Update");
+        JButton keepButton = new JButton("Not Now");
+        updateButton.addActionListener(event -> onBannerUpdate());
+        keepButton.addActionListener(event -> hideSaveBanner());
 
         JPanel askButtons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
         askButtons.setOpaque(false);
-        askButtons.add(yesButton);
-        askButtons.add(noButton);
+        askButtons.add(updateButton);
+        askButtons.add(keepButton);
 
         JPanel askCard = new JPanel(new BorderLayout(8, 0));
         askCard.setOpaque(false);
@@ -145,18 +160,19 @@ public class ToolboxProjectPanel extends JBPanel<ToolboxProjectPanel> {
         askCard.add(askButtons, BorderLayout.EAST);
 
         JButton saveButton = new JButton("Save");
-        JButton cancelButton = new JButton("Cancel");
-        saveButton.addActionListener(e -> onBannerSave());
-        cancelButton.addActionListener(e -> hideSaveBanner());
+        JButton notNowButton = new JButton("Not Now");
+        saveButton.addActionListener(event -> onBannerSave());
+        notNowButton.addActionListener(event -> hideSaveBanner());
+        bannerLabelField.addActionListener(event -> onBannerSave());
 
         JPanel labelButtons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
         labelButtons.setOpaque(false);
         labelButtons.add(saveButton);
-        labelButtons.add(cancelButton);
+        labelButtons.add(notNowButton);
 
         JPanel labelLeft = new JPanel(new BorderLayout(6, 0));
         labelLeft.setOpaque(false);
-        labelLeft.add(new JLabel("Credential label:"), BorderLayout.WEST);
+        labelLeft.add(new JLabel("Save sign-in as:"), BorderLayout.WEST);
         labelLeft.add(bannerLabelField, BorderLayout.CENTER);
 
         JPanel labelCard = new JPanel(new BorderLayout(8, 0));
@@ -180,114 +196,55 @@ public class ToolboxProjectPanel extends JBPanel<ToolboxProjectPanel> {
         return wrapper;
     }
 
+    /**
+     * Shows the banner for a successful login. A login that matches a saved credential gets the update question.
+     * A new login gets the "Save as" row with a label suggested from the DNS and username right away, replaced by
+     * one built from the Vault name and the signed-in user once Vault answers, unless the user has edited it.
+     *
+     * @param pending the login to save
+     */
     public void showSaveCredentialPrompt(LoginPanel.PendingCredentialSave pending) {
         this.pendingSave = pending;
+        toolboxProject.attachClientIfSameVault(pending);
 
-        if (pending.matchedCred != null) {
-            String label = (pending.matchedCred.label != null && !pending.matchedCred.label.isEmpty())
-                    ? pending.matchedCred.label : pending.matchedCred.vaultDNS;
-            boolean dnsChanged = !pending.vaultDns.equalsIgnoreCase(pending.matchedCred.vaultDNS);
-            boolean usernameChanged = pending.isBasic && !pending.username.equals(pending.matchedCred.username);
-            if (dnsChanged || usernameChanged) {
-                bannerMessageLabel.setText("Update saved credential \"" + label + "\" with these changes?");
-            } else {
-                bannerMessageLabel.setText("Update saved " + (pending.isBasic ? "password" : "session ID")
-                        + " for \"" + label + "\"?");
-            }
+        if (pending.matchedCredential != null) {
+            bannerMessageLabel.setText(LoginPanel.describeUpdate(pending));
+            ((CardLayout) bannerCards.getLayout()).show(bannerCards, "ask");
         } else {
-            bannerMessageLabel.setText("Save these credentials?");
-            bannerLabelField.setText(pending.vaultDns);
+            String initialLabel = CredentialLabels.suggestWithoutVault(pending.vaultDns, pending.username,
+                    pending.authenticationType);
+            bannerLabelField.setText(initialLabel);
+            CredentialLabels.suggestFromVault(pending.signedInClient, pending.vaultDns, pending.username,
+                    pending.authenticationType, suggestedLabel -> {
+                        if (pendingSave == pending && bannerLabelField.getText().equals(initialLabel)) {
+                            bannerLabelField.setText(suggestedLabel);
+                        }
+                    });
+            ((CardLayout) bannerCards.getLayout()).show(bannerCards, "label");
         }
-
-        ((CardLayout) bannerCards.getLayout()).show(bannerCards, "ask");
         saveBanner.setVisible(true);
         revalidate();
     }
 
-    private void onBannerYes() {
-        if (pendingSave == null) return;
-
-        if (pendingSave.matchedCred != null) {
-            final LoginPanel.PendingCredentialSave save = pendingSave;
-            save.matchedCred.vaultDNS = save.vaultDns;
-            if (save.isBasic) save.matchedCred.username = save.username;
-            com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(() -> {
-                if (save.isBasic) {
-                    VaultCredentialManager.setUsernamePasswordById(save.matchedCred.id, save.username, save.password);
-                } else {
-                    VaultCredentialManager.setSessionIdById(save.matchedCred.id, save.sessionId);
-                }
-            });
-            com.intellij.openapi.application.ApplicationManager.getApplication().saveSettings();
-            hideSaveBanner();
-        } else {
-            ((CardLayout) bannerCards.getLayout()).show(bannerCards, "label");
-        }
+    /**
+     * Handles Update on the banner: copies the login into the matched saved credential.
+     */
+    private void onBannerUpdate() {
+        if (pendingSave == null || pendingSave.matchedCredential == null) return;
+        pendingSave.applyTo(pendingSave.matchedCredential);
+        ApplicationManager.getApplication().saveSettings();
+        hideSaveBanner();
     }
 
+    /**
+     * Handles Save on the banner: stores the login as a new saved credential under the entered label, asking
+     * first when another saved credential already uses that label.
+     */
     private void onBannerSave() {
         if (pendingSave == null) return;
-
-        String name = bannerLabelField.getText().trim();
-        if (name.isEmpty()) name = pendingSave.vaultDns;
-
-        AppSettings.AppState appState = Objects.requireNonNull(AppSettings.getInstance().getState());
-
-        final String finalName = name;
-        SavedCredential duplicate = appState.savedCredentials.stream()
-                .filter(c -> finalName.equalsIgnoreCase(c.label))
-                .findFirst().orElse(null);
-
-        if (duplicate != null) {
-            int choice = javax.swing.JOptionPane.showConfirmDialog(
-                    this,
-                    "A credential with label \"" + name + "\" already exists. Overwrite it?",
-                    "Duplicate Label",
-                    javax.swing.JOptionPane.YES_NO_OPTION,
-                    javax.swing.JOptionPane.WARNING_MESSAGE);
-            if (choice != javax.swing.JOptionPane.YES_OPTION) return;
-
-            final LoginPanel.PendingCredentialSave save = pendingSave;
-            duplicate.vaultDNS = save.vaultDns;
-            duplicate.authenticationType = save.isBasic
-                    ? Vault.AuthenticationType.BASIC
-                    : Vault.AuthenticationType.SESSION_ID;
-            if (save.isBasic) duplicate.username = save.username;
-            final SavedCredential finalDuplicate = duplicate;
-            com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(() -> {
-                if (save.isBasic) {
-                    VaultCredentialManager.setUsernamePasswordById(finalDuplicate.id, save.username, save.password);
-                } else {
-                    VaultCredentialManager.setSessionIdById(finalDuplicate.id, save.sessionId);
-                }
-            });
-            com.intellij.openapi.application.ApplicationManager.getApplication().saveSettings();
+        if (LoginPanel.saveAsNewCredential(this, pendingSave, bannerLabelField.getText())) {
             hideSaveBanner();
-            return;
         }
-
-        SavedCredential newCred = new SavedCredential();
-        newCred.label = name;
-        newCred.vaultDNS = pendingSave.vaultDns;
-        newCred.authenticationType = pendingSave.isBasic
-                ? Vault.AuthenticationType.BASIC
-                : Vault.AuthenticationType.SESSION_ID;
-        if (pendingSave.isBasic) newCred.username = pendingSave.username;
-
-        appState.savedCredentials.add(newCred);
-        com.intellij.openapi.application.ApplicationManager.getApplication().saveSettings();
-
-        final LoginPanel.PendingCredentialSave save = pendingSave;
-        final SavedCredential finalNewCred = newCred;
-        com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(() -> {
-            if (save.isBasic) {
-                VaultCredentialManager.setUsernamePasswordById(finalNewCred.id, save.username, save.password);
-            } else {
-                VaultCredentialManager.setSessionIdById(finalNewCred.id, save.sessionId);
-            }
-        });
-
-        hideSaveBanner();
     }
 
     /**
@@ -351,7 +308,7 @@ public class ToolboxProjectPanel extends JBPanel<ToolboxProjectPanel> {
 
         logoutTabbedPane.addTab("", ToolboxIcons.SignOut, logoutPanel, "Logout");
         logoutTabbedPane.setSelectedIndex(-1);
-        logoutTabbedPane.addChangeListener(e -> {
+        logoutTabbedPane.addChangeListener(event -> {
             if (logoutTabbedPane.getSelectedIndex() == -1 && toolboxProject != null) {
                 if (toolboxProject.isConnected()) {
                     toolboxProject.disconnect();
@@ -363,9 +320,11 @@ public class ToolboxProjectPanel extends JBPanel<ToolboxProjectPanel> {
         javax.swing.border.Border topBorder = com.intellij.ui.IdeBorderFactory.createBorder(com.intellij.ui.SideBorder.TOP);
         logoutTabbedPane.setBorder(topBorder);
         currentVault.setBorder(JBUI.Borders.compound(topBorder, JBUI.Borders.emptyLeft(8)));
+        apiVersionSelector.setBorder(JBUI.Borders.compound(topBorder, JBUI.Borders.empty(0, 8)));
 
         bottomPanel.add(logoutTabbedPane, BorderLayout.WEST);
         bottomPanel.add(currentVault, BorderLayout.CENTER);
+        bottomPanel.add(apiVersionSelector, BorderLayout.EAST);
 
         return bottomPanel;
     }
@@ -381,6 +340,8 @@ public class ToolboxProjectPanel extends JBPanel<ToolboxProjectPanel> {
         loginPanel = new LoginPanel(toolboxProject, true);
         vaultInfoPanel = new VaultInfoPanel(toolboxProject);
         loginPanel.setCredentialSaveHandler(pending -> this.showSaveCredentialPrompt(pending));
+        loginPanel.setTokenRecoveryHandler((vaultDns, enteredToken) ->
+                ApiAccessTokenRenewal.recoverWithPassword(toolboxProject, vaultDns, enteredToken));
         toolboxProject.setCredentialSavePromptHandler(pending -> this.showSaveCredentialPrompt(pending));
         toolboxProject.setLoginTabSwitchHandler(() -> {
             if (navigationTabs != null && infoTabPanel != null) {

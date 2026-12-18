@@ -30,6 +30,13 @@ public class CsvDataViewerPanel extends JBPanel<CsvDataViewerPanel> {
         int maxRows = AppSettings.getInstance().getState().csvMaxRows;
 
         DefaultTableModel model = new DefaultTableModel() {
+            /**
+             * Makes every cell read-only.
+             *
+             * @param row    The row index.
+             * @param column The column index.
+             * @return Always {@code false}.
+             */
             @Override
             public boolean isCellEditable(int row, int column) {
                 return false;
@@ -50,8 +57,8 @@ public class CsvDataViewerPanel extends JBPanel<CsvDataViewerPanel> {
                     count++;
                 }
             }
-        } catch (Exception e) {
-            add(new JBLabel("Error loading CSV: " + e.getMessage()), BorderLayout.NORTH);
+        } catch (Exception loadFailure) {
+            add(new JBLabel("Error loading CSV: " + loadFailure.getMessage()), BorderLayout.NORTH);
         }
 
         JBTable table = new JBTable(model);

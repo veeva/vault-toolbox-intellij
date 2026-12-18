@@ -1,9 +1,10 @@
 package com.veeva.vault.toolbox.intellij.listeners;
 
 import com.intellij.ide.IconProvider;
+import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.psi.PsiDirectory;
 import com.intellij.psi.PsiElement;
-import com.intellij.psi.xml.XmlFile;
+import com.intellij.psi.PsiFile;
 import com.veeva.vault.toolbox.intellij.language.MdlFile;
 import com.veeva.vault.toolbox.intellij.project.ToolboxProject;
 import icons.ToolboxIcons;
@@ -13,6 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.swing.*;
+import java.io.File;
 
 /**
  * Supplies Toolbox-specific icons for files and directories that belong to a Toolbox-enabled project.
@@ -44,8 +46,8 @@ final class ToolboxIconProvider extends IconProvider {
 				return ToolboxIcons.Component;
 			}
 
-			if (element instanceof XmlFile xmlFile) {
-				if (VAULT_PACKAGE_FILE_NAME.equalsIgnoreCase(xmlFile.getName())) {
+			if (element instanceof PsiFile psiFile) {
+				if (VAULT_PACKAGE_FILE_NAME.equalsIgnoreCase(psiFile.getName())) {
 					return ToolboxIcons.Xml;
 				}
 				return null;
@@ -57,8 +59,8 @@ final class ToolboxIconProvider extends IconProvider {
 
 			return null;
 		}
-		catch (Exception e) {
-			logger.error(e.getMessage(), e);
+		catch (Exception exception) {
+			logger.error(exception.getMessage(), exception);
 			return null;
 		}
 	}
@@ -73,24 +75,42 @@ final class ToolboxIconProvider extends IconProvider {
 	private @Nullable Icon resolveDirectoryIcon(@NotNull PsiDirectory psiDirectory, @NotNull ToolboxProject toolboxProject) {
 		String directoryPath = psiDirectory.getVirtualFile().getPath();
 
-		if (directoryPath.equalsIgnoreCase(toolboxProject.getConfigDirectory().getPath())) {
+		if (isSameDirectory(directoryPath, toolboxProject.getConfigDirectory())) {
 			return ToolboxIcons.ConfigFolder;
 		}
-		if (directoryPath.equalsIgnoreCase(toolboxProject.getLogsDirectory().getPath())) {
+		if (isSameDirectory(directoryPath, toolboxProject.getLogsDirectory())) {
 			return ToolboxIcons.LogsFolder;
 		}
-		if (directoryPath.equalsIgnoreCase(toolboxProject.getMdlDirectory().getPath())) {
+		if (isSameDirectory(directoryPath, toolboxProject.getMdlDirectory())) {
 			return ToolboxIcons.ComponentFolder;
 		}
-		if (directoryPath.equalsIgnoreCase(toolboxProject.getVpkDirectory().getPath())) {
+		if (isSameDirectory(directoryPath, toolboxProject.getVpkDirectory())) {
 			return ToolboxIcons.VpkFolder;
 		}
-		if (directoryPath.equalsIgnoreCase(toolboxProject.getToolboxDirectory().getPath() + "/sdk")) {
+		File toolboxDirectory = toolboxProject.getToolboxDirectory();
+		if (toolboxDirectory != null && isSameDirectory(directoryPath, new File(toolboxDirectory, "sdk"))) {
 			return ToolboxIcons.CodeFile;
 		}
-		if (directoryPath.equalsIgnoreCase(toolboxProject.getToolboxDirectory().getPath())) {
+		if (isSameDirectory(directoryPath, toolboxDirectory)) {
 			return ToolboxIcons.Configured;
 		}
 		return null;
+	}
+
+	/**
+	 * Tells whether a virtual file path names the given directory, ignoring case. Both paths are compared in
+	 * system-independent form, because {@link com.intellij.openapi.vfs.VirtualFile#getPath()} always uses
+	 * forward slashes while {@link File#getPath()} uses backslashes on Windows.
+	 *
+	 * @param virtualFilePath the path of a virtual file
+	 * @param directory       the directory to compare with, may be {@code null}
+	 * @return {@code true} if both paths name the same directory
+	 */
+	private static boolean isSameDirectory(@NotNull String virtualFilePath, @Nullable File directory) {
+		if (directory == null) {
+			return false;
+		}
+		return FileUtil.toSystemIndependentName(virtualFilePath)
+				.equalsIgnoreCase(FileUtil.toSystemIndependentName(directory.getPath()));
 	}
 }

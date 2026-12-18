@@ -1,20 +1,35 @@
 package com.veeva.vault.toolbox.intellij.project;
 
+import com.intellij.openapi.util.io.FileUtil;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.VirtualFileManager;
 import com.intellij.openapi.wm.ToolWindow;
+import com.veeva.vault.toolbox.core.utils.VaultDisplayNames;
+import com.veeva.vault.toolbox.core.api.ApiVersionsRequest;
+import com.veeva.vault.toolbox.core.api.VaultApiVersion;
+import com.veeva.vault.toolbox.core.api.VaultSignIn;
+import com.veeva.vault.toolbox.core.api.VersionedVaultClient;
+import com.veeva.vault.toolbox.core.auth.ApiAccessTokenRecord;
+import com.veeva.vault.toolbox.core.auth.ApiAccessTokenRequest;
+import com.veeva.vault.toolbox.core.auth.ApiAccessTokens;
+import com.veeva.vault.toolbox.intellij.credentials.ApiAccessTokenSession;
 import com.veeva.vault.toolbox.intellij.credentials.BasicAuth;
 import com.veeva.vault.toolbox.intellij.credentials.VaultCredentialManager;
 import com.veeva.vault.toolbox.intellij.listeners.ConnectionListener;
 import com.veeva.vault.toolbox.intellij.settings.*;
+import com.veeva.vault.toolbox.intellij.ui.ApiAccessTokenRenewal;
+import com.veeva.vault.toolbox.intellij.ui.ApiVersionPicker;
 import com.veeva.vault.toolbox.intellij.ui.LoginDialog;
 import com.veeva.vault.toolbox.intellij.ui.Message;
 import com.veeva.vault.vapil.api.client.VaultClient;
 import com.veeva.vault.vapil.api.model.common.User;
+import com.veeva.vault.vapil.api.model.response.ApiVersionResponse;
 import com.veeva.vault.vapil.api.model.response.AuthenticationResponse;
 import com.veeva.vault.vapil.api.model.response.DomainResponse;
+import com.veeva.vault.vapil.api.model.response.QueryResponse;
 import com.veeva.vault.vapil.api.model.response.UserRetrieveResponse;
 import com.veeva.vault.vapil.api.model.response.VaultResponse;
 import com.veeva.vault.vapil.api.request.AuthenticationRequest;
@@ -50,18 +65,36 @@ public class ToolboxProject {
     public static final int SLEEP_WAIT = 500;
 
     private final Project project;
-    private final List<ConnectionListener> connectionListeners = new ArrayList<>();
+    /**
+     * Notified of sign-ins and sign-outs. Copy-on-write, because sign-ins notify from background threads while
+     * widgets register and leave on the EDT.
+     */
+    private final List<ConnectionListener> connectionListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** Called on the event dispatch thread whenever the details of the current API token change. */
+    private final List<Runnable> apiAccessTokenListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final VaultSettings vaultSettings;
     private final FileSettings fileSettings;
     private final File settingsFile;
 
     private VaultClient vaultClient;
-    private User vaultUser;
-    private Integer vaultId;
-    private int failedLoginCount = 0;
+    private volatile User vaultUser;
+    private volatile Integer vaultId;
+    private volatile String vaultRelease;
+    /** The API versions the connected Vault supports, newest first; {@code null} until read from Vault. */
+    private volatile List<VaultApiVersion> supportedApiVersions;
+    /** Why the last read of the supported API versions failed, or {@code null} after a successful read. */
+    private volatile String supportedApiVersionsFailure;
+    /** Called on the event dispatch thread whenever the API version of the connection changes. */
+    private final List<Runnable> apiVersionListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** The saved API version the connected Vault did not support at sign-in, while the default is used instead. */
+    private volatile VaultApiVersion unsupportedSavedApiVersion;
+    private volatile DomainResponse domainInformation;
+    /** Failed password sign-ins per Vault and username since the last disconnect, keyed by {@link #passwordAccountKey}. */
+    private final Map<String, Integer> failedPasswordAttempts = new java.util.concurrent.ConcurrentHashMap<>();
     private ToolboxSettings toolboxSettings;
     private ToolWindow toolWindow;
     private final AtomicBoolean handlingSessionExpiration = new AtomicBoolean(false);
+    private volatile ApiAccessTokenSession apiAccessTokenSession;
 
     private java.util.function.Consumer<com.veeva.vault.toolbox.intellij.ui.LoginPanel.PendingCredentialSave> credentialSavePromptHandler;
     private Runnable loginTabSwitchHandler;
@@ -96,15 +129,31 @@ public class ToolboxProject {
     }
 
     /**
-     * Prompts the user to save the pending credential.
+     * Prompts the user to save the pending credential. When the login is for the Vault this project is connected
+     * to and carries no client of its own, the project's client is attached so the prompt can suggest a label
+     * from the Vault name.
      *
      * @param pending the pending credential save
      */
     public void promptToSaveCredential(com.veeva.vault.toolbox.intellij.ui.LoginPanel.PendingCredentialSave pending) {
+        attachClientIfSameVault(pending);
         if (credentialSavePromptHandler != null) {
             credentialSavePromptHandler.accept(pending);
         } else {
             com.veeva.vault.toolbox.intellij.ui.LoginPanel.promptToSaveCredential(null, pending);
+        }
+    }
+
+    /**
+     * Attaches this project's client to a login that has none, when the login is for the connected Vault.
+     *
+     * @param pending the login about to be offered for saving
+     */
+    public void attachClientIfSameVault(com.veeva.vault.toolbox.intellij.ui.LoginPanel.PendingCredentialSave pending) {
+        String connectedDns = getVaultDNS();
+        if (pending != null && pending.signedInClient == null && connectedDns != null
+                && connectedDns.equalsIgnoreCase(pending.vaultDns)) {
+            pending.signedInClient = vaultClient;
         }
     }
 
@@ -150,23 +199,28 @@ public class ToolboxProject {
     }
 
     /**
-     * Unlinks the toolbox from the project, disconnecting active sessions and hiding UI components.
+     * Unlinks the toolbox from the project, disconnecting active sessions and hiding UI components. The
+     * settings file is what marks a project as linked, so it is deleted; otherwise the project would be
+     * linked again the next time it opens.
      */
     public void unlinkProject() {
         logger.debug("Unlinking toolbox project");
         this.disconnect();
         this.toolboxSettings = null;
         this.hideToolWindow();
-        this.saveAsync();
+        if (settingsFile.exists() && !settingsFile.delete()) {
+            logger.warn("Could not delete toolbox settings file {}", settingsFile);
+        }
+        this.refresh();
     }
 
     /**
      * Checks if there is an active and authenticated session with Vault.
      *
-     * @return true if connected with a valid session ID.
+     * @return true if connected with a session ID or an accepted API access token.
      */
     public boolean isConnected() {
-        return vaultClient != null && vaultClient.hasSessionId();
+        return VaultSignIn.isSignedIn(vaultClient);
     }
 
     /**
@@ -176,10 +230,29 @@ public class ToolboxProject {
      * @return true if connection is established or already active.
      */
     public boolean prepareRequest() {
-        if (vaultClient != null && vaultClient.hasSessionId()) {
+        if (VaultSignIn.isSignedIn(vaultClient)) {
             return true;
         }
         return connectWithDialog();
+    }
+
+    /**
+     * Ensures a connection is active, like {@link #prepareRequest()}, but can be called from a
+     * background task: if a login dialog is needed, it is shown on the UI thread and this method
+     * waits for it.
+     *
+     * @return true if a connection is established or already active.
+     */
+    public boolean prepareRequestFromBackground() {
+        if (isConnected()) {
+            return true;
+        }
+        if (ApplicationManager.getApplication().isDispatchThread()) {
+            return prepareRequest();
+        }
+        AtomicBoolean connected = new AtomicBoolean();
+        ApplicationManager.getApplication().invokeAndWait(() -> connected.set(prepareRequest()), ModalityState.any());
+        return connected.get();
     }
 
     /**
@@ -438,16 +511,22 @@ public class ToolboxProject {
      */
     public void disconnect() {
         try {
-            failedLoginCount = 0;
+            failedPasswordAttempts.clear();
             vaultClient = null;
             vaultUser = null;
             vaultId = null;
+            vaultRelease = null;
+            supportedApiVersions = null;
+            supportedApiVersionsFailure = null;
+            unsupportedSavedApiVersion = null;
+            domainInformation = null;
+            apiAccessTokenSession = null;
             for (ConnectionListener connectionListener : connectionListeners) {
                 logger.debug("Invoking disconnect listener " + connectionListener);
                 connectionListener.disconnected();
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        } catch (Exception disconnectFailure) {
+            logger.error(disconnectFailure.getMessage(), disconnectFailure);
         }
     }
 
@@ -459,12 +538,19 @@ public class ToolboxProject {
             logger.debug("ToolboxProject.Init " + project.getName());
             AppSettings.AppState appState = Objects.requireNonNull(AppSettings.getInstance().getState());
 
+            String autoConnectCredentialId = null;
             if (appState.autoConnect) {
+                Vault activeVault = isToolboxEnabled() ? getActiveVault() : null;
+                SavedCredential autoConnectCredential = activeVault != null ? findSilentLoginCredential(activeVault) : null;
+                if (autoConnectCredential != null && autoConnectCredential.authenticationType == Vault.AuthenticationType.API_TOKEN) {
+                    autoConnectCredentialId = autoConnectCredential.id;
+                }
                 connectSilent();
             }
-        } catch (Exception e) {
+            com.veeva.vault.toolbox.intellij.ui.ApiAccessTokenRenewal.remindAboutSavedTokens(project, autoConnectCredentialId);
+        } catch (Exception initializationFailure) {
             logger.error("Toolbox project initialization failed");
-            logger.error(e.getMessage(), e);
+            logger.error(initializationFailure.getMessage(), initializationFailure);
         }
     }
 
@@ -476,10 +562,13 @@ public class ToolboxProject {
     }
 
     /**
-     * Saves the current toolbox settings to disk and triggers a file system refresh.
+     * Saves the current toolbox settings to disk and triggers a file system refresh. An unlinked project has
+     * no settings, so only the refresh runs.
      */
     public void save() {
-        toolboxSettings.save(settingsFile);
+        if (toolboxSettings != null) {
+            toolboxSettings.save(settingsFile);
+        }
         refresh();
     }
 
@@ -490,7 +579,7 @@ public class ToolboxProject {
         ApplicationManager.getApplication().executeOnPooledThread(() -> {
             try {
                 Thread.sleep(SLEEP_WAIT);
-            } catch (InterruptedException e) {
+            } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             }
             VirtualFileManager.getInstance().asyncRefresh();
@@ -537,10 +626,20 @@ public class ToolboxProject {
         private boolean isConnected = false;
         private String errorMessage = null;
 
+        /**
+         * Creates a result that carries only whether the connection succeeded.
+         *
+         * @param isConnected {@code true} if the connection succeeded
+         */
         public ConnectionResult(boolean isConnected) {
             this.isConnected = isConnected;
         }
 
+        /**
+         * Creates a failed result with a message to show the user.
+         *
+         * @param errorMessage the reason the connection failed
+         */
         public ConnectionResult(String errorMessage) {
             this.errorMessage = errorMessage;
         }
@@ -581,22 +680,67 @@ public class ToolboxProject {
         Vault currentVault = getActiveVault();
         if (currentVault == null) return;
 
-        SavedCredential saved = AppSettings.findCredentialByDns(currentVault.getVaultDNS());
-        if (saved == null) return;
+        ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            SavedCredential saved = findSilentLoginCredential(currentVault);
+            if (saved == null) return;
 
-        if (saved.authenticationType == Vault.AuthenticationType.BASIC) {
-            BasicAuth auth = VaultCredentialManager.getUsernamePasswordById(saved.id);
-            if (auth != null) {
-                boolean saveFlag = currentVault.getSaveSecret();
-                new Thread(() -> connectWithBasic(
-                        currentVault.getVaultDNS(), auth.getUsername(), auth.getPassword(), saveFlag
-                )).start();
+            String vaultDns = currentVault.getVaultDNS();
+            boolean saveFlag = currentVault.getSaveSecret();
+            if (saved.authenticationType == Vault.AuthenticationType.API_TOKEN) {
+                String apiToken = VaultCredentialManager.getApiTokenById(saved.id);
+                if (apiToken != null && !apiToken.isBlank()) {
+                    connectWithApiToken(vaultDns, apiToken, saved.apiTokenName, parseSavedExpirationDate(saved), saveFlag);
+                }
+            } else if (saved.authenticationType == Vault.AuthenticationType.SESSION_ID) {
+                String sessionId = VaultCredentialManager.getSessionIdById(saved.id);
+                if (sessionId != null && !sessionId.isBlank()) {
+                    connectWithSession(vaultDns, sessionId, saveFlag);
+                }
+            } else {
+                BasicAuth basicAuthentication = VaultCredentialManager.getUsernamePasswordById(saved.id);
+                if (basicAuthentication != null) {
+                    connectWithBasic(vaultDns, basicAuthentication.getUsername(), basicAuthentication.getPassword(), saveFlag);
+                }
             }
-        } else {
-            String sessionId = VaultCredentialManager.getSessionIdById(saved.id);
-            if (sessionId != null && !sessionId.isBlank()) {
-                connectWithSession(currentVault.getVaultDNS(), sessionId, currentVault.getSaveSecret());
-            }
+        });
+    }
+
+    /**
+     * Picks the saved credential for an automatic sign-in. When several are saved for the Vault, the one with the
+     * authentication type used last time wins, preferring the default credential; otherwise the default or first
+     * credential for the Vault is used.
+     *
+     * @param currentVault the Vault this project last connected to
+     * @return the credential to sign in with, or {@code null} when none is saved for the Vault
+     */
+    private static SavedCredential findSilentLoginCredential(Vault currentVault) {
+        AppSettings.AppState appState = AppSettings.getInstance().getState();
+        String vaultDns = currentVault.getVaultDNS();
+        if (appState == null || vaultDns == null) return null;
+        Vault.AuthenticationType lastUsedType = currentVault.getAuthenticationType();
+        SavedCredential firstOfLastUsedType = null;
+        for (SavedCredential credential : appState.savedCredentials) {
+            if (!vaultDns.equalsIgnoreCase(credential.vaultDNS) || credential.authenticationType != lastUsedType) continue;
+            if (credential.isDefault) return credential;
+            if (firstOfLastUsedType == null) firstOfLastUsedType = credential;
+        }
+        return firstOfLastUsedType != null ? firstOfLastUsedType : AppSettings.findCredentialByDns(vaultDns);
+    }
+
+    /**
+     * Reads the API access token expiration date stored with a saved credential.
+     *
+     * @param saved the saved credential
+     * @return the date, or {@code null} when none is stored or the stored text is not a valid date
+     */
+    public static LocalDate parseSavedExpirationDate(SavedCredential saved) {
+        if (saved == null) {
+            return null;
+        }
+        try {
+            return ApiAccessTokens.parseExpirationDate(saved.apiTokenExpirationDate).orElse(null);
+        } catch (java.time.DateTimeException invalidDate) {
+            return null;
         }
     }
 
@@ -629,9 +773,9 @@ public class ToolboxProject {
      */
     public ConnectionResult connectWithBasic(String vaultDNS, String username, String password, boolean savePassword) {
         try {
-            if (AppSettings.requireRestart) {
+            if (AppSettings.restartRequired) {
                 return new ConnectionResult("IntelliJ requires restart.");
-            } else if (failedLoginCount < MAX_FAILED_ATTEMPTS) {
+            } else if (failedPasswordAttempts.getOrDefault(passwordAccountKey(vaultDNS, username), 0) < MAX_FAILED_ATTEMPTS) {
 
                 forceResetVapilClient();
 
@@ -640,8 +784,9 @@ public class ToolboxProject {
                 if (isVaultPVMDomain(exactDns) && !appState.allowAllCertificates) {
                     return new ConnectionResult("SSL certificate verification failed.");
                 }
-                boolean needsCertBypass = appState.allowAllCertificates;
+                boolean needsCertificateBypass = appState.allowAllCertificates;
 
+                ApiVersionChoice apiVersionChoice = new ApiVersionChoice();
                 ExecutorService executor = Executors.newSingleThreadExecutor();
                 Future<VaultClient> future = executor.submit(() -> {
                     var builder = VaultClient.newClientBuilder(VaultClient.AuthenticationType.BASIC)
@@ -650,72 +795,97 @@ public class ToolboxProject {
                             .withVaultUsername(username)
                             .withVaultPassword(password);
 
-                    if (needsCertBypass) {
+                    if (needsCertificateBypass) {
                         builder.withAllowAllCertificates(true);
                     }
-                    return builder.build();
+                    return withSavedApiVersion(builder.build(), exactDns, apiVersionChoice);
                 });
 
-                VaultClient tempVaultClient;
+                VaultClient candidateClient;
                 int timeoutSeconds = (appState.connectionTimeout > 0) ? appState.connectionTimeout : 15;
                 try {
-                    tempVaultClient = future.get(timeoutSeconds, TimeUnit.SECONDS);
-                } catch (TimeoutException e) {
+                    candidateClient = future.get(timeoutSeconds, TimeUnit.SECONDS);
+                } catch (TimeoutException timedOut) {
                     future.cancel(true);
                     return new ConnectionResult("Connection timed out after " + timeoutSeconds + " seconds.");
-                } catch (java.util.concurrent.ExecutionException e) {
-                    Throwable cause = e.getCause();
+                } catch (java.util.concurrent.ExecutionException clientBuildFailure) {
+                    Throwable cause = clientBuildFailure.getCause();
                     if (cause instanceof Exception) {
                         throw (Exception) cause;
                     }
-                    throw e;
+                    throw clientBuildFailure;
                 } finally {
                     executor.shutdownNow();
                 }
 
-                AuthenticationResponse authResponse = tempVaultClient.getAuthenticationResponse();
+                AuthenticationResponse authenticationResponse = candidateClient.getAuthenticationResponse();
 
-                if (tempVaultClient.hasSessionId()) {
-                    vaultClient = tempVaultClient;
-                    failedLoginCount = 0;
+                if (VaultSignIn.isSignedIn(candidateClient)) {
+                    vaultClient = candidateClient;
+                    vaultUser = null;
+                    vaultId = null;
+                    vaultRelease = null;
+                    supportedApiVersions = apiVersionChoice.supportedVersions;
+                    supportedApiVersionsFailure = null;
+                    unsupportedSavedApiVersion = null;
+                    domainInformation = null;
+                    failedPasswordAttempts.remove(passwordAccountKey(vaultDNS, username));
+                    apiAccessTokenSession = null;
 
                     String storageDns = exactDns.toLowerCase();
                     vaultSettings.addVault(new Vault(
                             Vault.AuthenticationType.BASIC,
                             storageDns,
                             savePassword, true));
+                    forgetUnsupportedSavedApiVersion(storageDns, apiVersionChoice);
 
                     invokeConnectionListeners();
                     logger.debug("Connected to Vault");
                     return new ConnectionResult(true);
 
                 } else {
-                    failedLoginCount++;
-                    if (authResponse != null && authResponse.getErrors() != null && !authResponse.getErrors().isEmpty()) {
-                        return new ConnectionResult(authResponse.getErrors().get(0).getMessage());
+                    failedPasswordAttempts.merge(passwordAccountKey(vaultDNS, username), 1, Integer::sum);
+                    if (authenticationResponse != null && authenticationResponse.getErrors() != null && !authenticationResponse.getErrors().isEmpty()) {
+                        return new ConnectionResult(authenticationResponse.getErrors().get(0).getMessage());
                     } else {
                         return new ConnectionResult("Authentication failed. Please check your credentials and DNS.");
                     }
                 }
 
             } else {
-                return new ConnectionResult("Exceeded Invalid Failed Attempts");
+                return new ConnectionResult("Stopped after " + MAX_FAILED_ATTEMPTS + " failed password attempts for "
+                        + username + " on " + vaultDNS.trim() + ", so that Vault does not lock the account."
+                        + " Check the password by signing in to Vault in a browser, then restart the IDE to try again here,"
+                        + " or sign in with a session ID or API access token.");
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
-            return handleConnectionException(e);
+        } catch (Exception connectionFailure) {
+            logger.error(connectionFailure.getMessage(), connectionFailure);
+            return handleConnectionException(connectionFailure);
         }
+    }
+
+    /**
+     * Builds the key under which failed password sign-ins are counted, so mistakes for one account do not block
+     * another. Only password sign-ins are counted, because they are what Vault locks accounts for.
+     *
+     * @param vaultDNS the Vault DNS
+     * @param username the Vault username
+     * @return the lowercased, trimmed DNS and username joined by a vertical bar
+     */
+    private static String passwordAccountKey(String vaultDNS, String username) {
+        return (vaultDNS == null ? "" : vaultDNS.trim().toLowerCase(Locale.ROOT)) + "|"
+                + (username == null ? "" : username.trim().toLowerCase(Locale.ROOT));
     }
 
     /**
      * Maps connection-related exceptions to user-friendly error messages.
      * Handles specific cases like unknown hosts, SSL issues, and VAPIL-specific failures.
      *
-     * @param e the exception that occurred during connection
+     * @param connectionFailure the exception that occurred during connection
      * @return a ConnectionResult containing the formatted error message
      */
-    private ConnectionResult handleConnectionException(Exception e) {
-        Throwable cause = e;
+    private ConnectionResult handleConnectionException(Exception connectionFailure) {
+        Throwable cause = connectionFailure;
         while (cause != null) {
             if (cause instanceof java.net.UnknownHostException) {
                 return new ConnectionResult("Could not resolve host. Please check your Vault DNS for typos or verify your VPN connection.");
@@ -729,24 +899,24 @@ public class ToolboxProject {
             cause = cause.getCause();
         }
 
-        String msg = e.getMessage();
-        if (msg != null) {
-            if (msg.contains("UnknownHostException") || msg.contains("Unable to resolve host")) {
+        String message = connectionFailure.getMessage();
+        if (message != null) {
+            if (message.contains("UnknownHostException") || message.contains("Unable to resolve host")) {
                 return new ConnectionResult("Could not resolve host. Please check your Vault DNS for typos or verify your VPN connection.");
             }
-            if (msg.contains("SSLHandshakeException") || msg.contains("PKIX path building failed")) {
+            if (message.contains("SSLHandshakeException") || message.contains("PKIX path building failed")) {
                 return new ConnectionResult("SSL Verification Failed. Try enabling 'Allow All Certificates' in Settings.");
             }
-            if (msg.contains("ConnectException") || msg.contains("Connection refused") || msg.contains("Connection timed out")) {
+            if (message.contains("ConnectException") || message.contains("Connection refused") || message.contains("Connection timed out")) {
                 return new ConnectionResult("Network connection failed. Please check your internet or VPN connection.");
             }
-            if (e instanceof NullPointerException && (msg.contains("HttpResponseConnector.getResponse()") || msg.contains("VaultResponse.setResponse(String)"))) {
+            if (connectionFailure instanceof NullPointerException && (message.contains("HttpResponseConnector.getResponse()") || message.contains("VaultResponse.setResponse(String)"))) {
                 return new ConnectionResult("Could not connect to server. Please check your internet or VPN connection, and verify your Vault DNS.");
             }
-            return new ConnectionResult(msg);
+            return new ConnectionResult(message);
         }
 
-        if (e instanceof NullPointerException) {
+        if (connectionFailure instanceof NullPointerException) {
             return new ConnectionResult("Network connection failed. Please check your internet or VPN connection, and verify your Vault DNS.");
         }
 
@@ -757,82 +927,269 @@ public class ToolboxProject {
      * Connects to Vault using an existing Session ID.
      *
      * @param vaultDNS      the DNS of the Vault.
-     * @param sessionid     the session ID.
+     * @param sessionId     the session ID.
      * @param saveSessionId whether to persist the session ID.
      * @return a ConnectionResult indicating success or failure.
      */
-    public ConnectionResult connectWithSession(String vaultDNS, String sessionid, boolean saveSessionId) {
+    public ConnectionResult connectWithSession(String vaultDNS, String sessionId, boolean saveSessionId) {
+        if (ApiAccessTokens.isApiAccessToken(sessionId)) {
+            return connectWithApiToken(vaultDNS, sessionId, null, null, saveSessionId);
+        }
+        ConnectionResult result = connectWithAuthorizationValue(vaultDNS, sessionId, Vault.AuthenticationType.SESSION_ID,
+                saveSessionId, () -> apiAccessTokenSession = null);
+        if (result.isConnected()) {
+            invokeConnectionListeners();
+        }
+        return result;
+    }
+
+    /**
+     * Connects to Vault using an API access token. The {@code Bearer} keyword is added when it is missing.
+     * When no expiration date is given and the user has exactly one active token, the date is read from Vault,
+     * since that token must be the one in use. After connecting, the user is offered a renewal if the token
+     * expires within {@link ApiAccessTokens#RENEWAL_WINDOW_DAYS} days.
+     *
+     * @param vaultDNS       the DNS of the Vault.
+     * @param apiToken       the token, with or without the {@code Bearer} keyword.
+     * @param tokenName      the token's name, or {@code null} when unknown.
+     * @param expirationDate the last day the token is valid, or {@code null} when unknown.
+     * @param saveToken      whether to persist the token.
+     * @return a ConnectionResult indicating success or failure.
+     */
+    public ConnectionResult connectWithApiToken(String vaultDNS, String apiToken, String tokenName,
+                                                LocalDate expirationDate, boolean saveToken) {
+        String authorizationValue = ApiAccessTokens.toAuthorizationValue(apiToken);
+        ApiAccessTokenSession tokenSession = new ApiAccessTokenSession(authorizationValue, tokenName, expirationDate,
+                ApiAccessTokenSession.ExpirationSource.ENTERED);
+        ConnectionResult result = connectWithAuthorizationValue(vaultDNS, authorizationValue,
+                Vault.AuthenticationType.API_TOKEN, saveToken, () -> apiAccessTokenSession = tokenSession);
+        if (!result.isConnected()) {
+            return describeRejectedToken(result, expirationDate);
+        }
+        if (expirationDate == null) {
+            detectTokenExpirationFromVault();
+        }
+        invokeConnectionListeners();
+        ApiAccessTokenRenewal.promptIfRenewalDue(this);
+        return result;
+    }
+
+    /**
+     * Rewrites a failed token sign-in into a message about the token. Vault answers an unknown, expired, deleted,
+     * or other-Vault token with the same "Invalid or expired session ID" error it uses for sessions, which is
+     * misleading when no session ID was entered.
+     *
+     * @param result         the failed connection result
+     * @param expirationDate the token's last valid day, or {@code null} when unknown
+     * @return the result to show the user
+     */
+    private static ConnectionResult describeRejectedToken(ConnectionResult result, LocalDate expirationDate) {
+        String vaultMessage = result.getErrorMessage() != null ? result.getErrorMessage() : "";
+        boolean rejectedAsSession = vaultMessage.toLowerCase(Locale.ROOT).contains("session id");
+        if (ApiAccessTokens.isExpired(expirationDate, LocalDate.now())) {
+            return new ConnectionResult("Vault did not accept this API access token. It expired on " + expirationDate
+                    + ". Generate a new token from your user profile in Vault and sign in with it.");
+        }
+        if (rejectedAsSession) {
+            return new ConnectionResult("Vault did not accept this API access token. Check that it was copied"
+                    + " completely and belongs to this Vault; tokens work only on the Vault that issued them."
+                    + " It may also have expired or been deleted from your user profile in Vault.");
+        }
+        return result;
+    }
+
+    /**
+     * Fills in the current token's expiration date and name from Vault when the user has exactly one token that
+     * can still sign in. Expired tokens are skipped even though Vault may still report them as active, because
+     * the sign-in that just succeeded cannot have used them. With several such tokens Vault cannot say which one
+     * is in use, so nothing is changed. Failures are logged and ignored, because the date is only used to offer
+     * a renewal.
+     */
+    private void detectTokenExpirationFromVault() {
+        ApiAccessTokenSession tokenSession = apiAccessTokenSession;
+        VaultClient client = vaultClient;
+        if (tokenSession == null || client == null) {
+            return;
+        }
         try {
-            if (AppSettings.requireRestart) {
+            String userId = getCurrentUserId();
+            QueryResponse response = client.newRequest(ApiAccessTokenRequest.class)
+                    .findActiveTokensOfUser(client.getVaultDNS(), userId);
+            if (!ApiAccessTokenRequest.hasQueryResults(response) || response.getData() == null) {
+                return;
+            }
+            java.time.ZoneId zone = java.time.ZoneId.systemDefault();
+            List<ApiAccessTokenRecord> activeTokens = new java.util.ArrayList<>();
+            for (QueryResponse.QueryResult row : response.getData()) {
+                activeTokens.add(ApiAccessTokenRecord.fromQueryRow(row.getVaultModelData(), zone));
+            }
+            ApiAccessTokenRecord.findOnlyUsableToken(activeTokens, java.time.LocalDate.now(zone))
+                    .filter(onlyToken -> onlyToken.getExpirationDate() != null)
+                    .ifPresent(onlyToken -> apiAccessTokenSession = tokenSession.withExpiration(
+                            onlyToken.getName(), onlyToken.getExpirationDate(),
+                            ApiAccessTokenSession.ExpirationSource.DETECTED_FROM_VAULT));
+        } catch (Exception lookupFailure) {
+            logger.debug("Could not read API access token expiration from Vault", lookupFailure);
+        }
+    }
+
+    /**
+     * Gets the numeric ID of the signed-in Vault user, from the sign-in response or, failing that, from Vault.
+     * Makes a network call in the second case, so call it off the event dispatch thread.
+     *
+     * @return the user ID, or {@code null} when not connected or it cannot be determined
+     */
+    public String getCurrentUserId() {
+        VaultClient client = vaultClient;
+        if (client == null) {
+            return null;
+        }
+        AuthenticationResponse authenticationResponse = client.getAuthenticationResponse();
+        String userId = authenticationResponse != null ? authenticationResponse.getUserId() : null;
+        if (userId == null || userId.isBlank()) {
+            User currentUser = getVaultUser();
+            userId = currentUser != null && currentUser.getId() != null ? String.valueOf(currentUser.getId()) : null;
+        }
+        return userId;
+    }
+
+    /**
+     * Gets the API access token behind the current connection.
+     *
+     * @return the token details, or {@code null} when not connected or connected with a password or session ID
+     */
+    public ApiAccessTokenSession getApiAccessTokenSession() {
+        return isConnected() ? apiAccessTokenSession : null;
+    }
+
+    /**
+     * Replaces the details of the token behind the current connection, for example after the user
+     * corrects its expiration date. Does nothing when the connection does not use an API access token.
+     *
+     * @param updatedSession the new details, which must carry the same {@code Authorization} value
+     */
+    public void updateApiAccessTokenSession(ApiAccessTokenSession updatedSession) {
+        ApiAccessTokenSession current = apiAccessTokenSession;
+        if (current != null && updatedSession != null
+                && current.getAuthorizationValue().equals(updatedSession.getAuthorizationValue())) {
+            apiAccessTokenSession = updatedSession;
+            notifyApiAccessTokenListeners();
+        }
+    }
+
+    /**
+     * Registers a listener that is called on the event dispatch thread when the current API token's name or
+     * expiration date changes without a new sign-in, for example after the user corrects the date.
+     *
+     * @param listener the listener
+     */
+    public void addApiAccessTokenListener(Runnable listener) {
+        apiAccessTokenListeners.add(listener);
+    }
+
+    /**
+     * Calls the API token listeners on the event dispatch thread.
+     */
+    private void notifyApiAccessTokenListeners() {
+        if (apiAccessTokenListeners.isEmpty()) {
+            return;
+        }
+        ApplicationManager.getApplication().invokeLater(
+                () -> apiAccessTokenListeners.forEach(Runnable::run), com.intellij.openapi.application.ModalityState.any());
+    }
+
+    /**
+     * Connects to Vault with a session ID, or an API access token with or without the {@code Bearer} keyword,
+     * using the matching VAPIL authentication type. The value is checked with the Vault API before it is used.
+     * Connection listeners are not notified, so the caller can finish its own bookkeeping first.
+     *
+     * @param vaultDNS           the DNS of the Vault.
+     * @param authorizationValue the {@code Authorization} header value.
+     * @param authenticationType the type recorded for this Vault in the project settings.
+     * @param saveSecret         whether to persist the secret.
+     * @param onConnected        runs after the client is set and before the result is returned, only on success.
+     * @return a ConnectionResult indicating success or failure.
+     */
+    private ConnectionResult connectWithAuthorizationValue(String vaultDNS, String authorizationValue,
+                                                           Vault.AuthenticationType authenticationType,
+                                                           boolean saveSecret, Runnable onConnected) {
+        try {
+            if (AppSettings.restartRequired) {
                 return new ConnectionResult("IntelliJ requires restart.");
-            } else if (failedLoginCount < MAX_FAILED_ATTEMPTS) {
+            } else {
 
                 forceResetVapilClient();
 
                 AppSettings.AppState appState = Objects.requireNonNull(AppSettings.getInstance().getState());
-                if (isVaultPVMDomain(vaultDNS) && !appState.allowAllCertificates) {
+                String exactDns = vaultDNS.trim();
+                if (isVaultPVMDomain(exactDns) && !appState.allowAllCertificates) {
                     return new ConnectionResult("SSL certificate verification failed.");
                 }
-                boolean needsCertBypass = appState.allowAllCertificates;
+                boolean needsCertificateBypass = appState.allowAllCertificates;
 
+                ApiVersionChoice apiVersionChoice = new ApiVersionChoice();
                 ExecutorService executor = Executors.newSingleThreadExecutor();
                 Future<VaultClient> future = executor.submit(() -> {
-                    var builder = VaultClient.newClientBuilder(VaultClient.AuthenticationType.SESSION_ID)
+                    var builder = VaultSignIn.builderFor(authorizationValue)
                             .withVaultClientId(ToolboxProject.CLIENT_ID)
-                            .withVaultDNS(vaultDNS)
-                            .withVaultSessionId(sessionid);
+                            .withVaultDNS(exactDns);
 
-                    if (needsCertBypass) {
+                    if (needsCertificateBypass) {
                         builder.withAllowAllCertificates(true);
                     }
-                    return builder.build();
+                    return withSavedApiVersion(VaultSignIn.build(builder), exactDns, apiVersionChoice);
                 });
 
-                VaultClient tempVaultClient;
+                VaultClient candidateClient;
+                int timeoutSeconds = (appState.connectionTimeout > 0) ? appState.connectionTimeout : 15;
                 try {
-                    tempVaultClient = future.get(15, TimeUnit.SECONDS);
-                } catch (TimeoutException e) {
+                    candidateClient = future.get(timeoutSeconds, TimeUnit.SECONDS);
+                } catch (TimeoutException timedOut) {
                     future.cancel(true);
-                    return new ConnectionResult("Connection timed out (15s).");
-                } catch (java.util.concurrent.ExecutionException e) {
-                    Throwable cause = e.getCause();
+                    return new ConnectionResult("Connection timed out after " + timeoutSeconds + " seconds.");
+                } catch (java.util.concurrent.ExecutionException clientBuildFailure) {
+                    Throwable cause = clientBuildFailure.getCause();
                     if (cause instanceof Exception) {
                         throw (Exception) cause;
                     }
-                    throw e;
+                    throw clientBuildFailure;
                 } finally {
                     executor.shutdownNow();
                 }
 
-                if (tempVaultClient != null && tempVaultClient.hasSessionId()) {
-                    vaultClient = tempVaultClient;
-                    failedLoginCount = 0;
+                if (VaultSignIn.isSignedIn(candidateClient)) {
+                    vaultClient = candidateClient;
+                    vaultUser = null;
+                    vaultId = null;
+                    vaultRelease = null;
+                    supportedApiVersions = apiVersionChoice.supportedVersions;
+                    supportedApiVersionsFailure = null;
+                    unsupportedSavedApiVersion = null;
+                    domainInformation = null;
+                    onConnected.run();
 
                     vaultSettings.addVault(new Vault(
-                            Vault.AuthenticationType.SESSION_ID,
-                            vaultDNS,
-                            saveSessionId, true));
+                            authenticationType,
+                            exactDns.toLowerCase(Locale.ROOT),
+                            saveSecret, true));
+                    forgetUnsupportedSavedApiVersion(exactDns.toLowerCase(Locale.ROOT), apiVersionChoice);
 
-                    invokeConnectionListeners();
                     logger.debug("Connected to Vault");
                     return new ConnectionResult(true);
                 } else {
-                    failedLoginCount++;
-                    if (tempVaultClient != null) {
-                        AuthenticationResponse authenticationResponse = tempVaultClient.getAuthenticationResponse();
-                        if (authenticationResponse != null && authenticationResponse.getErrors() != null) {
+                    if (candidateClient != null) {
+                        AuthenticationResponse authenticationResponse = candidateClient.getAuthenticationResponse();
+                        if (authenticationResponse != null && authenticationResponse.getErrors() != null
+                                && !authenticationResponse.getErrors().isEmpty()) {
                             return new ConnectionResult(authenticationResponse.getErrors().get(0).getMessage());
                         }
                     }
                 }
-
-            } else {
-                return new ConnectionResult("Exceeded Invalid Failed Attempts");
             }
             return new ConnectionResult("Unknown Error");
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
-            return handleConnectionException(e);
+        } catch (Exception connectionFailure) {
+            logger.error(connectionFailure.getMessage(), connectionFailure);
+            return handleConnectionException(connectionFailure);
         }
     }
 
@@ -849,8 +1206,8 @@ public class ToolboxProject {
             } else {
                 logger.debug("No connection listener found");
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        } catch (Exception listenerFailure) {
+            logger.error(listenerFailure.getMessage(), listenerFailure);
         }
     }
 
@@ -877,11 +1234,11 @@ public class ToolboxProject {
     /**
      * Intercepts an exception to check for session expiration.
      *
-     * @param e the Exception to check.
+     * @param exception the Exception to check.
      * @return true if the session was expired and handled.
      */
-    public boolean handleSessionExpiration(Exception e) {
-        if (e != null && e.getMessage() != null && e.getMessage().contains("INVALID_SESSION_ID")) {
+    public boolean handleSessionExpiration(Exception exception) {
+        if (exception != null && exception.getMessage() != null && exception.getMessage().contains("INVALID_SESSION_ID")) {
             handleExpirationUI();
             return true;
         }
@@ -896,12 +1253,33 @@ public class ToolboxProject {
         if (!handlingSessionExpiration.compareAndSet(false, true)) {
             return;
         }
+        ApiAccessTokenSession expiredTokenSession = apiAccessTokenSession;
+        String expiredVaultDns = getVaultDNS();
         disconnect();
         ApplicationManager.getApplication().invokeLater(() -> {
             try {
-                com.intellij.openapi.ui.Messages.showWarningDialog(project,
-                        "Your Veeva Vault session has expired. Please log in again to continue.",
-                        "Session Expired");
+                if (expiredTokenSession != null) {
+                    int choice = com.intellij.openapi.ui.Messages.showDialog(project,
+                            "Vault no longer accepts your API access token for " + expiredVaultDns + "."
+                                    + " It may have expired or been deleted.\n\n"
+                                    + "Create a new token by signing in once with your username and password,"
+                                    + " or sign in again another way.",
+                            "API Access Token Rejected",
+                            new String[]{"Create New Token", "Sign In Again", com.intellij.openapi.ui.Messages.getCancelButton()},
+                            0, com.intellij.openapi.ui.Messages.getWarningIcon());
+                    if (choice == 0 && expiredVaultDns != null) {
+                        com.veeva.vault.toolbox.intellij.ui.ApiAccessTokenRenewal.recoverWithPassword(
+                                this, expiredVaultDns, expiredTokenSession);
+                        return;
+                    }
+                    if (choice != 1) {
+                        return;
+                    }
+                } else {
+                    com.intellij.openapi.ui.Messages.showWarningDialog(project,
+                            "Your Veeva Vault session has expired. Please log in again to continue.",
+                            "Session Expired");
+                }
 
                 connectWithDialog();
 
@@ -922,8 +1300,8 @@ public class ToolboxProject {
     public String getVaultDNS() {
         try {
             return vaultClient != null ? vaultClient.getVaultDNS() : null;
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        } catch (Exception dnsLookupFailure) {
+            logger.error(dnsLookupFailure.getMessage(), dnsLookupFailure);
             return null;
         }
     }
@@ -946,15 +1324,17 @@ public class ToolboxProject {
     }
 
     /**
-     * Retrieves the ID of the currently connected Vault.
+     * Retrieves the ID of the currently connected Vault. The first lookup reads the signed-in user, whose response
+     * carries the Vault ID, so the user and the ID cost one call together.
      *
      * @return the Vault ID, or null if not connected.
      */
     public Integer getVaultId() {
         if (vaultId == null && isConnected()) {
-            VaultResponse response = getVaultClient()
-                    .newRequest(AuthenticationRequest.class)
-                    .sessionKeepAlive();
+            getVaultUser();
+        }
+        if (vaultId == null && isConnected()) {
+            VaultResponse response = verifyConnection();
             if (response != null && !response.isFailure()) {
                 vaultId = response.getHeaderVaultId();
             }
@@ -963,33 +1343,270 @@ public class ToolboxProject {
     }
 
     /**
+     * Retrieves the release of the connected Vault from the highest API version it supports, such as
+     * {@code 26R3 (API v26.3)}. The answer is kept until the connection changes. Makes a network call the first
+     * time, so do not call it on the event dispatch thread.
+     *
+     * @return the release, or {@code null} when not connected or the versions could not be read
+     */
+    public String getVaultRelease() {
+        if (vaultRelease == null && isConnected()) {
+            vaultRelease = VaultDisplayNames.describeRelease(getSupportedApiVersions().stream().findFirst()).orElse(null);
+        }
+        return vaultRelease;
+    }
+
+    /**
+     * Retrieves the API versions the connected Vault supports, newest first, with Retrieve API Versions. The answer
+     * is kept until the connection changes. Makes a network call the first time, so do not call it on the event
+     * dispatch thread.
+     *
+     * @return the versions, or an empty list when not connected or Vault could not be asked; then
+     *         {@link #getSupportedApiVersionsFailure()} says why
+     */
+    public List<VaultApiVersion> getSupportedApiVersions() {
+        List<VaultApiVersion> known = supportedApiVersions;
+        VaultClient client = vaultClient;
+        if (known != null || client == null || !isConnected()) {
+            return known != null ? known : List.of();
+        }
+        try {
+            ApiVersionResponse response = ApiVersionsRequest.fetch(client);
+            List<VaultApiVersion> versions = ApiVersionsRequest.supportedVersions(response);
+            if (client != vaultClient) {
+                return versions;
+            }
+            if (versions.isEmpty()) {
+                supportedApiVersionsFailure = ApiVersionsRequest.describeFailure(response);
+            } else {
+                supportedApiVersions = versions;
+                supportedApiVersionsFailure = null;
+            }
+            return versions;
+        } catch (Exception lookupFailure) {
+            logger.warn("Could not retrieve the Vault API versions", lookupFailure);
+            supportedApiVersionsFailure = lookupFailure.getMessage() != null
+                    ? lookupFailure.getMessage() : lookupFailure.getClass().getSimpleName();
+            return List.of();
+        }
+    }
+
+    /**
+     * Says why the last read of the supported API versions returned nothing.
+     *
+     * @return the reason, or {@code null} when the last read succeeded or none was made
+     */
+    public String getSupportedApiVersionsFailure() {
+        return supportedApiVersionsFailure;
+    }
+
+    /**
+     * Gets the Vault API version the connection sends requests to.
+     *
+     * @return the version; VAPIL's version when not connected
+     */
+    public VaultApiVersion getApiVersion() {
+        return vaultClient instanceof VersionedVaultClient versionedClient
+                ? versionedClient.getApiVersion() : VersionedVaultClient.DEFAULT_VERSION;
+    }
+
+    /**
+     * Sends every later request of this connection to another Vault API version, and remembers the choice for this
+     * Vault in this project, so the next sign-in to it uses the same version. Choosing VAPIL's version clears the
+     * choice, so a future VAPIL upgrade moves the connection along with it. Listeners registered with
+     * {@link #addApiVersionListener(Runnable)} are called on the event dispatch thread.
+     *
+     * @param apiVersion the version, which should be one of {@link #getSupportedApiVersions()}
+     * @return {@code true} when the connection now uses the version, {@code false} when not connected
+     */
+    public boolean changeApiVersion(VaultApiVersion apiVersion) {
+        if (!(vaultClient instanceof VersionedVaultClient versionedClient) || !isConnected()) {
+            return false;
+        }
+        versionedClient.setApiVersion(apiVersion);
+        unsupportedSavedApiVersion = null;
+        Vault savedVault = vaultSettings != null && versionedClient.getVaultDNS() != null
+                ? vaultSettings.getVault(versionedClient.getVaultDNS().trim().toLowerCase(Locale.ROOT)) : null;
+        if (savedVault != null) {
+            savedVault.setApiVersion(versionedClient.usesDefaultVersion() ? null : apiVersion.toString());
+        }
+        logger.info("Vault API version changed to {}", apiVersion);
+        notifyApiVersionListeners();
+        return true;
+    }
+
+    /**
+     * Registers a listener that is called on the event dispatch thread when the API version of the connection
+     * changes without a new sign-in.
+     *
+     * @param listener the listener
+     */
+    public void addApiVersionListener(Runnable listener) {
+        apiVersionListeners.add(listener);
+    }
+
+    /**
+     * Gets the API version saved for the connected Vault that the Vault did not support at sign-in. The default is
+     * used instead until the user picks a version.
+     *
+     * @return the unsupported saved version, or {@code null} when there is none
+     */
+    public VaultApiVersion getUnsupportedSavedApiVersion() {
+        return isConnected() ? unsupportedSavedApiVersion : null;
+    }
+
+    /**
+     * Calls the API version listeners on the event dispatch thread.
+     */
+    private void notifyApiVersionListeners() {
+        if (apiVersionListeners.isEmpty()) {
+            return;
+        }
+        ApplicationManager.getApplication().invokeLater(
+                () -> apiVersionListeners.forEach(Runnable::run), ModalityState.any());
+    }
+
+    /**
+     * What applying the saved API version found while signing in, filled on the sign-in thread and read after it.
+     */
+    private static final class ApiVersionChoice {
+        /** The versions the Vault supports, when they were read during sign-in; otherwise {@code null}. */
+        volatile List<VaultApiVersion> supportedVersions;
+        /** The saved version, when the Vault does not support it and VAPIL's version is used instead. */
+        volatile VaultApiVersion unsupportedSavedVersion;
+    }
+
+    /**
+     * Wraps a newly signed-in client so its requests go to the API version saved for the Vault in this project, or
+     * to VAPIL's version when none is saved. A saved version is first checked against the versions the Vault
+     * supports, because a project can point at a Vault on an older release than the one the choice was made on; an
+     * unsupported version is not used and is reported in {@code choice}. When the versions cannot be read, the
+     * saved version is used, since the user chose it. Runs on the sign-in thread.
+     *
+     * @param signedInClient the client VAPIL's builder created
+     * @param vaultDns       the Vault DNS as entered
+     * @param choice         receives the supported versions and an unsupported saved version
+     * @return the wrapping client, or the given client when the sign-in failed
+     */
+    private VaultClient withSavedApiVersion(VaultClient signedInClient, String vaultDns, ApiVersionChoice choice) {
+        if (!VaultSignIn.isSignedIn(signedInClient)) {
+            return signedInClient;
+        }
+        VersionedVaultClient client = VersionedVaultClient.wrap(signedInClient, VersionedVaultClient.DEFAULT_VERSION);
+        Vault savedVault = vaultSettings != null ? vaultSettings.getVault(vaultDns.trim().toLowerCase(Locale.ROOT)) : null;
+        VaultApiVersion savedVersion = savedVault != null
+                ? VaultApiVersion.parse(savedVault.getApiVersion()).orElse(null) : null;
+        if (savedVersion == null || savedVersion.equals(VersionedVaultClient.DEFAULT_VERSION)) {
+            return client;
+        }
+        List<VaultApiVersion> supported = List.of();
+        try {
+            supported = ApiVersionsRequest.supportedVersions(ApiVersionsRequest.fetch(client));
+        } catch (Exception lookupFailure) {
+            logger.warn("Could not check the saved Vault API version {}", savedVersion, lookupFailure);
+        }
+        if (!supported.isEmpty()) {
+            choice.supportedVersions = supported;
+        }
+        if (supported.isEmpty() || supported.contains(savedVersion)) {
+            client.setApiVersion(savedVersion);
+        } else {
+            choice.unsupportedSavedVersion = savedVersion;
+        }
+        return client;
+    }
+
+    /**
+     * Clears a saved API version that the Vault turned out not to support during sign-in, and tells the user that
+     * VAPIL's version is used instead.
+     *
+     * @param storageDns the Vault DNS as stored in the project settings
+     * @param choice     what applying the saved version found
+     */
+    private void forgetUnsupportedSavedApiVersion(String storageDns, ApiVersionChoice choice) {
+        VaultApiVersion unsupported = choice.unsupportedSavedVersion;
+        if (unsupported == null) {
+            return;
+        }
+        Vault savedVault = vaultSettings.getVault(storageDns);
+        if (savedVault != null) {
+            savedVault.setApiVersion(null);
+        }
+        unsupportedSavedApiVersion = unsupported;
+        ApiVersionPicker.notifyUnsupportedSavedVersion(project, storageDns, unsupported, choice.supportedVersions);
+    }
+
+    /**
+     * Checks that Vault still accepts the current connection, for example before a long download. A session ID is
+     * checked with Session Keep Alive, which also keeps the session from timing out. An API access token has no
+     * session, and Vault answers Session Keep Alive for it with {@code INVALID_SESSION_ID}, which would look like a
+     * rejected token; a token is checked with Validate Session User instead. Both responses carry the Vault ID header.
+     *
+     * @return the response, or {@code null} when not connected; pass it to {@link #handleSessionExpiration(VaultResponse)}
+     */
+    public VaultResponse verifyConnection() {
+        VaultClient client = vaultClient;
+        if (client == null) {
+            return null;
+        }
+        if (apiAccessTokenSession != null) {
+            return client.newRequest(UserRequest.class).validateSessionUser();
+        }
+        return client.newRequest(AuthenticationRequest.class).sessionKeepAlive();
+    }
+
+    /**
+     * Retrieves the domain information of the signed-in user, including each Vault's applications. Vault Name,
+     * Domain Type, Vault Family, and Vault Application all come from this one response, which is kept until the
+     * connection changes. Makes a network call the first time, so do not call it on the event dispatch thread.
+     *
+     * @return the domain information, or {@code null} when not connected or Vault did not return it
+     */
+    private DomainResponse getDomainInformation() {
+        VaultClient client = vaultClient;
+        if (domainInformation == null && client != null && isConnected()) {
+            try {
+                DomainResponse response = client.newRequest(DomainRequest.class)
+                        .setIncludeApplications(true)
+                        .retrieveDomainInformation();
+                if (response != null && !response.isFailure() && response.getDomain() != null) {
+                    domainInformation = response;
+                }
+            } catch (Exception domainRequestFailure) {
+                logger.error("Error retrieving domain information: {}", domainRequestFailure.getMessage());
+            }
+        }
+        return domainInformation;
+    }
+
+    /**
+     * Finds the connected Vault in the domain information.
+     *
+     * @return the Vault's entry, or {@code null} when it cannot be found
+     */
+    private DomainResponse.Domain.DomainVault findConnectedDomainVault() {
+        DomainResponse response = getDomainInformation();
+        Integer connectedVaultId = getVaultId();
+        if (response == null || connectedVaultId == null || response.getDomain().getVaults() == null) {
+            return null;
+        }
+        for (DomainResponse.Domain.DomainVault vault : response.getDomain().getVaults()) {
+            if (String.valueOf(connectedVaultId).equals(String.valueOf(vault.getId()))) {
+                return vault;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Retrieves the name of the currently connected Vault from domain information.
      *
      * @return the Vault name, or "Unknown" if it cannot be retrieved.
      */
     public String getVaultName() {
-        if (isConnected()) {
-            try {
-                DomainResponse response = getVaultClient()
-                        .newRequest(DomainRequest.class)
-                        .retrieveDomainInformation();
-
-                if (response != null && !response.isFailure() && response.getDomain() != null && response.getDomain().getVaults() != null) {
-                    String currentVaultId = String.valueOf(getVaultId());
-                    for (DomainResponse.Domain.DomainVault vault : response.getDomain().getVaults()) {
-                        if (currentVaultId.equals(String.valueOf(vault.getId()))) {
-                            String name = vault.getVaultName();
-                            if (name != null && !name.isEmpty()) {
-                                return name;
-                            }
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                logger.error("Error retrieving Vault Name: {}", e.getMessage());
-            }
-        }
-        return "Unknown";
+        DomainResponse.Domain.DomainVault vault = isConnected() ? findConnectedDomainVault() : null;
+        String name = vault != null ? vault.getVaultName() : null;
+        return name != null && !name.isEmpty() ? name : "Unknown";
     }
 
     /**
@@ -998,19 +1615,9 @@ public class ToolboxProject {
      * @return the domain type (e.g., "PRODUCTION", "SANDBOX"), or "Unknown" if it cannot be retrieved.
      */
     public String getDomainType() {
-        if (isConnected()) {
-            try {
-                DomainResponse response = getVaultClient().newRequest(DomainRequest.class)
-                        .retrieveDomainInformation();
-
-                if (response != null && !response.isFailure() && response.getDomain() != null) {
-                    return response.getDomain().getDomainType();
-                }
-            } catch (Exception e) {
-                logger.error("Error retrieving Domain Type: " + e.getMessage());
-            }
-        }
-        return "Unknown";
+        DomainResponse response = isConnected() ? getDomainInformation() : null;
+        String domainType = response != null ? response.getDomain().getDomainType() : null;
+        return domainType != null ? domainType : "Unknown";
     }
 
     /**
@@ -1019,25 +1626,11 @@ public class ToolboxProject {
      * @return the Vault family label, or "Unknown" if it cannot be retrieved.
      */
     public String getVaultFamily() {
-        if (isConnected()) {
-            try {
-                DomainResponse response = getVaultClient()
-                        .newRequest(DomainRequest.class)
-                        .retrieveDomainInformation();
-
-                if (response != null && !response.isFailure() && response.getDomain() != null && response.getDomain().getVaults() != null) {
-                    String currentVaultId = String.valueOf(getVaultId());
-                    for (DomainResponse.Domain.DomainVault vault : response.getDomain().getVaults()) {
-                        if (currentVaultId.equals(String.valueOf(vault.getId()))) {
-                            return vault.getVaultFamily().getLabel();
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                logger.error("Error retrieving Vault Family: " + e.getMessage());
-            }
+        DomainResponse.Domain.DomainVault vault = isConnected() ? findConnectedDomainVault() : null;
+        if (vault == null || vault.getVaultFamily() == null || vault.getVaultFamily().getLabel() == null) {
+            return "Unknown";
         }
-        return "Unknown";
+        return vault.getVaultFamily().getLabel();
     }
 
     /**
@@ -1046,38 +1639,19 @@ public class ToolboxProject {
      * @return a comma-separated list of application labels, or "Unknown" if they cannot be retrieved.
      */
     public String getVaultApplication() {
-        if (isConnected()) {
-            try {
-                DomainResponse response = getVaultClient()
-                        .newRequest(DomainRequest.class)
-                        .setIncludeApplications(true)
-                        .retrieveDomainInformation();
-
-                if (response != null && !response.isFailure() && response.getDomain() != null && response.getDomain().getVaults() != null) {
-                    String currentVaultId = String.valueOf(getVaultId());
-                    for (DomainResponse.Domain.DomainVault vault : response.getDomain().getVaults()) {
-                        if (currentVaultId.equals(String.valueOf(vault.getId()))) {
-                            List<DomainResponse.Domain.DomainVault.VaultApplication> applications = vault.getVaultApplication();
-                            if (applications != null && !applications.isEmpty()) {
-                                return applications.stream()
-                                        .map(app -> {
-                                            String label = app.getString("label");
-                                            if (label == null || label.isEmpty()) {
-                                                label = app.getString("name");
-                                            }
-                                            return label;
-                                        })
-                                        .filter(Objects::nonNull)
-                                        .collect(Collectors.joining(", "));
-                            }
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                logger.error("Error retrieving Vault Application: " + e.getMessage());
-            }
+        DomainResponse.Domain.DomainVault vault = isConnected() ? findConnectedDomainVault() : null;
+        List<DomainResponse.Domain.DomainVault.VaultApplication> applications = vault != null ? vault.getVaultApplication() : null;
+        if (applications == null || applications.isEmpty()) {
+            return "Unknown";
         }
-        return "Unknown";
+        String labels = applications.stream()
+                .map(application -> {
+                    String label = application.getString("label");
+                    return label == null || label.isEmpty() ? application.getString("name") : label;
+                })
+                .filter(Objects::nonNull)
+                .collect(Collectors.joining(", "));
+        return labels.isEmpty() ? "Unknown" : labels;
     }
 
     /**
@@ -1090,19 +1664,24 @@ public class ToolboxProject {
             clientField.setAccessible(true);
             clientField.set(null, null);
             logger.debug("Successfully reset VAPIL OkHttpClient (clientInstance).");
-        } catch (Exception e) {
-            logger.warn("Reflection reset failed (VAPIL structure may have changed): " + e.getMessage());
+        } catch (Exception reflectionFailure) {
+            logger.warn("Reflection reset failed (VAPIL structure may have changed): " + reflectionFailure.getMessage());
         }
     }
 
     /**
-     * Converts an absolute path to a project-relative path.
+     * Converts an absolute path to a project-relative path. The project base path always uses forward
+     * slashes, so the given path is normalized first; otherwise a Windows {@code java.io.File} path would
+     * never match it.
      *
      * @param fullPath the absolute file path.
-     * @return the relative path.
+     * @return the relative path, with forward slashes.
      */
     public String getRelativePath(String fullPath) {
         String basePath = project.getBasePath();
+        if (fullPath != null) {
+            fullPath = FileUtil.toSystemIndependentName(fullPath);
+        }
         if (fullPath != null && basePath != null && fullPath.startsWith(basePath)) {
             return fullPath.substring(basePath.length());
         }
@@ -1181,25 +1760,32 @@ public class ToolboxProject {
         }
     }
 
-    private static final Map<Project, ToolboxProject> vaultProjects = new HashMap<>();
+    /**
+     * One Toolbox project per IDE project. Concurrent, because the instance is looked up from the event dispatch
+     * thread and from background threads, such as the one the IDE creates status bar widgets on.
+     */
+    private static final Map<Project, ToolboxProject> vaultProjects = new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
-     * Initializes and returns a ToolboxProject instance for the given IntelliJ project.
+     * Initializes and returns a ToolboxProject instance for the given IntelliJ project. Synchronized, so two
+     * threads asking for a new project at once get the same instance; otherwise both would build one, sign in
+     * twice, and listeners registered on the discarded instance would never hear about sign-ins.
      *
      * @param project the IntelliJ project.
      * @return the project instance.
      */
-    public static ToolboxProject initInstance(Project project) {
+    public static synchronized ToolboxProject initInstance(Project project) {
+        if (project == null) {
+            return null;
+        }
         try {
             if (!vaultProjects.containsKey(project)) {
-                if (LocalDate.now().isBefore(LocalDate.parse("2027-01-01"))) {
-                    logger.debug("Initializing Toolbox Project " + project.getName());
-                    vaultProjects.put(project, new ToolboxProject(project));
-                }
+                logger.debug("Initializing Toolbox Project " + project.getName());
+                vaultProjects.put(project, new ToolboxProject(project));
             }
             return vaultProjects.get(project);
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        } catch (Exception initializationFailure) {
+            logger.error(initializationFailure.getMessage(), initializationFailure);
             return null;
         }
     }
@@ -1211,14 +1797,17 @@ public class ToolboxProject {
      * @return the project instance.
      */
     public static ToolboxProject getInstance(Project project) {
+        if (project == null) {
+            return null;
+        }
         try {
             ToolboxProject vaultProject = vaultProjects.get(project);
             if (vaultProject == null) {
                 return initInstance(project);
             }
             return vaultProject;
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        } catch (Exception instanceLookupFailure) {
+            logger.error(instanceLookupFailure.getMessage(), instanceLookupFailure);
             return null;
         }
     }
@@ -1245,8 +1834,8 @@ public class ToolboxProject {
             if (toolboxProject != null) {
                 logger.debug("Closing Toolbox Project " + project.getName());
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        } catch (Exception closeFailure) {
+            logger.error(closeFailure.getMessage(), closeFailure);
         }
     }
 

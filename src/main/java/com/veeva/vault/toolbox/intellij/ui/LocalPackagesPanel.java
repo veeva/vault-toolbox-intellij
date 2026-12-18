@@ -5,6 +5,7 @@ import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VfsUtil;
@@ -23,6 +24,8 @@ import icons.ToolboxIcons;
 import org.apache.commons.io.FileUtils;
 import com.intellij.ui.table.JBTable;
 import org.jetbrains.annotations.NotNull;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.swing.*;
 import javax.swing.table.TableCellRenderer;
@@ -38,6 +41,7 @@ import java.util.List;
  * Provides functionality for creating, editing, building, and deploying VPK packages.
  */
 public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
+    private static final Logger logger = LoggerFactory.getLogger(LocalPackagesPanel.class);
 
     /**
      * Initializes the local packages panel with the specified project context.
@@ -49,33 +53,39 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
         initUI();
 
         MouseAdapter localMouseAdapter = new MouseAdapter() {
+            /**
+             * Opens the clicked package's VPK in the File Viewer, or reveals its package folder in the
+             * Project view when the Locate column is clicked. Icon columns respond to a single click and
+             * other columns to a double click; nothing happens until the package has been built.
+             *
+             * @param event the mouse click on the packages table
+             */
             @Override
-            public void mouseClicked(MouseEvent e) {
-                int row = deploymentTable.rowAtPoint(e.getPoint());
-                int col = deploymentTable.columnAtPoint(e.getPoint());
+            public void mouseClicked(MouseEvent event) {
+                int row = deploymentTable.rowAtPoint(event.getPoint());
+                int column = deploymentTable.columnAtPoint(event.getPoint());
 
-                if (row >= 0 && col >= 0) {
-                    String colName = deploymentTable.getColumnName(col);
-                    boolean isActionIcon = "VPK".equals(colName) || "Locate".equals(colName);
+                if (row >= 0 && column >= 0) {
+                    String columnName = deploymentTable.getColumnName(column);
+                    boolean isActionIcon = "VPK".equals(columnName) || "Locate".equals(columnName);
 
-                    if ((isActionIcon && e.getClickCount() == 1) || (!isActionIcon && e.getClickCount() == 2)) {
+                    if ((isActionIcon && event.getClickCount() == 1) || (!isActionIcon && event.getClickCount() == 2)) {
                         DeploymentItem<File> item = allItems.get(deploymentTable.convertRowIndexToModel(row));
                         File manifestFile = item.getItem();
 
-                        File packageDir = manifestFile.getParentFile();
-                        String vpkFileName = manifestFile.getName().replace(".json", ".vpk");
-                        File vpkFile = new File(packageDir, vpkFileName);
+                        File packageDirectory = manifestFile.getParentFile();
+                        File vpkFile = vpkFileFor(manifestFile);
 
                         if (vpkFile.exists()) {
-                            if ("Locate".equals(colName)) {
-                                VirtualFile vFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(packageDir);
-                                if (vFile != null) {
+                            if ("Locate".equals(columnName)) {
+                                VirtualFile virtualFile = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(packageDirectory);
+                                if (virtualFile != null) {
                                     ApplicationManager.getApplication().invokeLater(() -> {
                                         ToolWindow projectViewToolWindow = ToolWindowManager.getInstance(toolboxProject.getProject())
                                                 .getToolWindow(ToolWindowId.PROJECT_VIEW);
 
                                         if (projectViewToolWindow != null) {
-                                            Runnable selectFile = () -> ProjectView.getInstance(toolboxProject.getProject()).select(null, vFile, false);
+                                            Runnable selectFile = () -> ProjectView.getInstance(toolboxProject.getProject()).select(null, virtualFile, false);
 
                                             if (!projectViewToolWindow.isVisible()) {
                                                 projectViewToolWindow.show(selectFile);
@@ -93,14 +103,19 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
                 }
             }
 
+            /**
+             * Shows a hand cursor while the pointer is over a VPK or Locate icon, and the default cursor elsewhere.
+             *
+             * @param event the mouse movement over the packages table
+             */
             @Override
-            public void mouseMoved(MouseEvent e) {
-                int row = deploymentTable.rowAtPoint(e.getPoint());
-                int col = deploymentTable.columnAtPoint(e.getPoint());
-                if (row >= 0 && col >= 0) {
-                    String colName = deploymentTable.getColumnName(col);
-                    if ("VPK".equals(colName) || "Locate".equals(colName)) {
-                        Object value = deploymentTable.getValueAt(row, col);
+            public void mouseMoved(MouseEvent event) {
+                int row = deploymentTable.rowAtPoint(event.getPoint());
+                int column = deploymentTable.columnAtPoint(event.getPoint());
+                if (row >= 0 && column >= 0) {
+                    String columnName = deploymentTable.getColumnName(column);
+                    if ("VPK".equals(columnName) || "Locate".equals(columnName)) {
+                        Object value = deploymentTable.getValueAt(row, column);
                         if (value != null) {
                             deploymentTable.setCursor(new Cursor(Cursor.HAND_CURSOR));
                             return;
@@ -136,21 +151,21 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
 
         TableCellRenderer defaultIconRenderer = table.getDefaultRenderer(Icon.class);
 
-        TableCellRenderer clickableIconRenderer = (tbl, value, isSelected, hasFocus, row, column) -> {
-            Component c = defaultIconRenderer.getTableCellRendererComponent(tbl, value, isSelected, hasFocus, row, column);
-            if (c instanceof JComponent) {
-                String colName = table.getColumnName(column);
+        TableCellRenderer clickableIconRenderer = (renderedTable, value, isSelected, hasFocus, row, column) -> {
+            Component rendererComponent = defaultIconRenderer.getTableCellRendererComponent(renderedTable, value, isSelected, hasFocus, row, column);
+            if (rendererComponent instanceof JComponent) {
+                String columnName = table.getColumnName(column);
                 if (value != null) {
-                    if ("VPK".equals(colName)) {
-                        ((JComponent) c).setToolTipText("Open in File Viewer");
-                    } else if ("Locate".equals(colName)) {
-                        ((JComponent) c).setToolTipText("Locate in Project Tree");
+                    if ("VPK".equals(columnName)) {
+                        ((JComponent) rendererComponent).setToolTipText("Open in File Viewer");
+                    } else if ("Locate".equals(columnName)) {
+                        ((JComponent) rendererComponent).setToolTipText("Locate in Project Tree");
                     }
                 } else {
-                    ((JComponent) c).setToolTipText(null);
+                    ((JComponent) rendererComponent).setToolTipText(null);
                 }
             }
-            return c;
+            return rendererComponent;
         };
 
         table.getColumnModel().getColumn(1).setCellRenderer(clickableIconRenderer);
@@ -186,8 +201,13 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
         DefaultActionGroup actionGroup = new DefaultActionGroup();
 
         actionGroup.add(new AnAction("Create", "Create new package", AllIcons.General.Add) {
+            /**
+             * Opens the package designer for a new package, then reloads the package list.
+             *
+             * @param event the event that triggered the action
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 DesignPackageDialog dialog = new DesignPackageDialog(toolboxProject, null);
                 dialog.show();
                 loadData();
@@ -195,8 +215,13 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
         });
 
         actionGroup.add(new AnAction("Edit", "Edit selected package", AllIcons.Actions.Edit) {
+            /**
+             * Opens the package designer for the selected package, then reloads the package list.
+             *
+             * @param event the event that triggered the action
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 List<DeploymentItem<File>> selected = getSelectedItems();
                 if (selected.size() == 1) {
                     DesignPackageDialog dialog = new DesignPackageDialog(toolboxProject, selected.get(0).getItem());
@@ -205,30 +230,43 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
                 }
             }
 
+            /**
+             * Enables the action only when exactly one package manifest is selected.
+             *
+             * @param event the event whose presentation is updated
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent event) {
                 List<DeploymentItem<File>> selected = getSelectedItems();
-                e.getPresentation().setEnabled(selected.size() == 1 && selected.get(0).getItem().getName().endsWith(".json"));
+                event.getPresentation().setEnabled(selected.size() == 1 && selected.get(0).getItem().getName().endsWith(".json"));
             }
         });
 
         actionGroup.add(new AnAction("Make a Copy", "Make a copy of the selected package", AllIcons.Actions.Copy) {
+            /**
+             * Saves a copy of the selected package manifest under a new {@code -COPY} package folder,
+             * numbered {@code -COPY2}, {@code -COPY3} and so on when earlier copies exist, opens the copy
+             * in the package designer, then reloads the package list.
+             *
+             * @param event the event that triggered the action
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 List<DeploymentItem<File>> selected = getSelectedItems();
                 if (selected.size() == 1) {
                     File originalFile = selected.get(0).getItem();
                     VpkBuildManifest manifest = VpkBuildManifest.load(originalFile);
                     if (manifest != null) {
-                        String newName = manifest.getName() != null ? manifest.getName() + "-COPY" : "COPY";
+                        String copySuffix = findUnusedCopySuffix(manifest.getName());
+                        String newName = manifest.getName() != null ? manifest.getName() + copySuffix : copySuffix.substring(1);
                         manifest.setName(newName);
 
-                        File projectDir = new File(toolboxProject.getVpkDirectory(), newName);
-                        File packagesDir = new File(projectDir, "packages");
-                        packagesDir.mkdirs();
+                        File projectDirectory = new File(toolboxProject.getVpkDirectory(), newName);
+                        File packagesDirectory = new File(projectDirectory, "packages");
+                        packagesDirectory.mkdirs();
 
-                        String newFileName = originalFile.getName().replace(".json", "-COPY.json");
-                        File newFile = new File(packagesDir, newFileName);
+                        String newFileName = originalFile.getName().replace(".json", copySuffix + ".json");
+                        File newFile = new File(packagesDirectory, newFileName);
                         manifest.save(newFile);
 
                         DesignPackageDialog dialog = new DesignPackageDialog(toolboxProject, newFile);
@@ -238,35 +276,49 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
                 }
             }
 
+            /**
+             * Enables the action only when exactly one package manifest is selected.
+             *
+             * @param event the event whose presentation is updated
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent event) {
                 List<DeploymentItem<File>> selected = getSelectedItems();
-                e.getPresentation().setEnabled(selected.size() == 1 && selected.get(0).getItem().getName().endsWith(".json"));
+                event.getPresentation().setEnabled(selected.size() == 1 && selected.get(0).getItem().getName().endsWith(".json"));
             }
         });
 
         actionGroup.add(new AnAction("Delete", "Delete selected package", AllIcons.Actions.GC) {
+            /**
+             * Asks for confirmation, then deletes the project folder of each selected package and
+             * refreshes the package list and the project.
+             *
+             * @param event the event that triggered the action
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 List<DeploymentItem<File>> selected = getSelectedItems();
                 if (!selected.isEmpty()) {
-                    int confirm = JOptionPane.showConfirmDialog(LocalPackagesPanel.this, "Are you sure you want to delete " + selected.size() + " package(s)?", "Confirm Delete", JOptionPane.YES_NO_OPTION);
-                    if (confirm == JOptionPane.YES_OPTION) {
+                    String packageCount = selected.size() == 1 ? "1 package" : selected.size() + " packages";
+                    int confirm = Messages.showOkCancelDialog(LocalPackagesPanel.this,
+                            "Delete " + packageCount + " and their folders from the project?",
+                            "Delete Packages", "Delete", Messages.getCancelButton(), Messages.getQuestionIcon());
+                    if (confirm == Messages.OK) {
                         for (DeploymentItem<File> item : selected) {
                             File jsonFile = item.getItem();
-                            File packagesDir = jsonFile.getParentFile();
-                            File projectDir = packagesDir.getParentFile();
+                            File packagesDirectory = jsonFile.getParentFile();
+                            File projectDirectory = packagesDirectory.getParentFile();
 
                             try {
-                                FileUtils.deleteDirectory(projectDir);
-                            } catch (Exception ex) {
-                                ex.printStackTrace();
+                                FileUtils.deleteDirectory(projectDirectory);
+                            } catch (Exception deleteFailure) {
+                                logger.error("Could not delete package folder " + projectDirectory, deleteFailure);
                             }
                         }
 
-                        VirtualFile vLogsDir = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(toolboxProject.getVpkDirectory());
-                        if (vLogsDir != null) {
-                            vLogsDir.refresh(false, true);
+                        VirtualFile virtualVpkDirectory = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(toolboxProject.getVpkDirectory());
+                        if (virtualVpkDirectory != null) {
+                            virtualVpkDirectory.refresh(false, true);
                         }
 
                         loadData();
@@ -278,17 +330,27 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
                 }
             }
 
+            /**
+             * Enables the action when at least one package is selected.
+             *
+             * @param event the event whose presentation is updated
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
-                e.getPresentation().setEnabled(!getSelectedItems().isEmpty());
+            public void update(@NotNull AnActionEvent event) {
+                event.getPresentation().setEnabled(!getSelectedItems().isEmpty());
             }
         });
 
         actionGroup.addSeparator();
 
         actionGroup.add(new AnAction("Build", "Build selected package", ToolboxIcons.Hammer) {
+            /**
+             * Queues a build of the selected package's VPK and reloads the package list when it finishes.
+             *
+             * @param event the event that triggered the action
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 List<DeploymentItem<File>> selected = getSelectedItems();
                 if (selected.size() == 1) {
                     ApplicationManager.getApplication().invokeLater(() -> {
@@ -299,16 +361,27 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
                 }
             }
 
+            /**
+             * Enables the action only when exactly one package manifest is selected.
+             *
+             * @param event the event whose presentation is updated
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent event) {
                 List<DeploymentItem<File>> selected = getSelectedItems();
-                e.getPresentation().setEnabled(selected.size() == 1 && selected.get(0).getItem().getName().endsWith(".json"));
+                event.getPresentation().setEnabled(selected.size() == 1 && selected.get(0).getItem().getName().endsWith(".json"));
             }
         });
 
         actionGroup.add(new AnAction("Validate", "Validate selected package", ToolboxIcons.Check) {
+            /**
+             * Connects to Vault if needed, then queues validation of the selected package's VPK.
+             * Tells the user to build first when the VPK does not exist.
+             *
+             * @param event the event that triggered the action
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 if (!toolboxProject.isConnected()) {
                     if (!toolboxProject.connectWithDialog()) {
                         return;
@@ -318,9 +391,12 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
                 List<DeploymentItem<File>> selected = getSelectedItems();
                 if (selected.size() == 1) {
                     ApplicationManager.getApplication().invokeLater(() -> {
-                        String vpkFileName = selected.get(0).getItem().getName().replace(".json", ".vpk");
-                        File vpkFile = new File(selected.get(0).getItem().getParentFile(), vpkFileName);
+                        File vpkFile = vpkFileFor(selected.get(0).getItem());
                         VirtualFile virtualFile = VfsUtil.findFileByIoFile(vpkFile, true);
+                        if (virtualFile == null) {
+                            showVpkNotFound(vpkFile);
+                            return;
+                        }
 
                         ValidateVpkTask task = new ValidateVpkTask(toolboxProject.getProject(), virtualFile);
                         task.queue();
@@ -328,22 +404,31 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
                 }
             }
 
+            /**
+             * Enables the action only when exactly one package manifest is selected and its VPK has been built.
+             *
+             * @param event the event whose presentation is updated
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent event) {
                 List<DeploymentItem<File>> selected = getSelectedItems();
                 if (selected.size() == 1 && selected.get(0).getItem().getName().endsWith(".json")) {
-                    String vpkFileName = selected.get(0).getItem().getName().replace(".json", ".vpk");
-                    File vpkFile = new File(selected.get(0).getItem().getParentFile(), vpkFileName);
-                    e.getPresentation().setEnabled(vpkFile.exists());
+                    event.getPresentation().setEnabled(vpkFileFor(selected.get(0).getItem()).exists());
                 } else {
-                    e.getPresentation().setEnabled(false);
+                    event.getPresentation().setEnabled(false);
                 }
             }
         });
 
         actionGroup.add(new AnAction("Deploy", "Deploy selected package", ToolboxIcons.Upload) {
+            /**
+             * Connects to Vault if needed, then queues deployment of the selected package's VPK.
+             * Tells the user to build first when the VPK does not exist.
+             *
+             * @param event the event that triggered the action
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 if (!toolboxProject.isConnected()) {
                     if (!toolboxProject.connectWithDialog()) {
                         return;
@@ -353,31 +438,43 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
                 List<DeploymentItem<File>> selected = getSelectedItems();
                 if (selected.size() == 1) {
                     ApplicationManager.getApplication().invokeLater(() -> {
-                        String vpkFileName = selected.get(0).getItem().getName().replace(".json", ".vpk");
-                        File vpkFile = new File(selected.get(0).getItem().getParentFile(), vpkFileName);
+                        File vpkFile = vpkFileFor(selected.get(0).getItem());
                         VirtualFile virtualFile = VfsUtil.findFileByIoFile(vpkFile, true);
+                        if (virtualFile == null) {
+                            showVpkNotFound(vpkFile);
+                            return;
+                        }
                         DeployVpkTask task = new DeployVpkTask(toolboxProject.getProject(), virtualFile);
                         task.queue();
                     });
                 }
             }
 
+            /**
+             * Enables the action only when exactly one package manifest is selected and its VPK has been built.
+             *
+             * @param event the event whose presentation is updated
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent event) {
                 List<DeploymentItem<File>> selected = getSelectedItems();
                 if (selected.size() == 1 && selected.get(0).getItem().getName().endsWith(".json")) {
-                    String vpkFileName = selected.get(0).getItem().getName().replace(".json", ".vpk");
-                    File vpkFile = new File(selected.get(0).getItem().getParentFile(), vpkFileName);
-                    e.getPresentation().setEnabled(vpkFile.exists());
+                    event.getPresentation().setEnabled(vpkFileFor(selected.get(0).getItem()).exists());
                 } else {
-                    e.getPresentation().setEnabled(false);
+                    event.getPresentation().setEnabled(false);
                 }
             }
         });
 
         actionGroup.add(new AnAction("Build and Deploy", "Build and deploy selected package", ToolboxIcons.DoubleRight) {
+            /**
+             * Connects to Vault if needed, then queues a build of the selected package that
+             * deploys the VPK afterwards and reloads the package list when it finishes.
+             *
+             * @param event the event that triggered the action
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 if (!toolboxProject.isConnected()) {
                     if (!toolboxProject.connectWithDialog()) {
                         return;
@@ -394,18 +491,28 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
                 }
             }
 
+            /**
+             * Enables the action only when exactly one package manifest is selected.
+             *
+             * @param event the event whose presentation is updated
+             */
             @Override
-            public void update(@NotNull AnActionEvent e) {
+            public void update(@NotNull AnActionEvent event) {
                 List<DeploymentItem<File>> selected = getSelectedItems();
-                e.getPresentation().setEnabled(selected.size() == 1 && selected.get(0).getItem().getName().endsWith(".json"));
+                event.getPresentation().setEnabled(selected.size() == 1 && selected.get(0).getItem().getName().endsWith(".json"));
             }
         });
 
         actionGroup.addSeparator();
 
         actionGroup.add(new AnAction("Refresh", "Refresh list", AllIcons.Actions.Refresh) {
+            /**
+             * Reloads the package list from the project's VPK directory.
+             *
+             * @param event the event that triggered the action
+             */
             @Override
-            public void actionPerformed(@NotNull AnActionEvent e) {
+            public void actionPerformed(@NotNull AnActionEvent event) {
                 loadData();
             }
         });
@@ -423,12 +530,12 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
             File vpkRoot = toolboxProject.getVpkDirectory();
 
             if (vpkRoot.exists() && vpkRoot.isDirectory()) {
-                File[] projectDirs = vpkRoot.listFiles(File::isDirectory);
-                if (projectDirs != null) {
-                    for (File projectDir : projectDirs) {
-                        File packagesDir = new File(projectDir, "packages");
-                        if (packagesDir.exists() && packagesDir.isDirectory()) {
-                            File[] files = packagesDir.listFiles((dir, name) -> name.endsWith(".json"));
+                File[] projectDirectories = vpkRoot.listFiles(File::isDirectory);
+                if (projectDirectories != null) {
+                    for (File projectDirectory : projectDirectories) {
+                        File packagesDirectory = new File(projectDirectory, "packages");
+                        if (packagesDirectory.exists() && packagesDirectory.isDirectory()) {
+                            File[] files = packagesDirectory.listFiles((directory, name) -> name.endsWith(".json"));
                             if (files != null) {
                                 for (File file : files) {
                                     newItems.add(new DeploymentItem<>(file, false, true));
@@ -464,8 +571,7 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
         boolean hasSdk = false;
         boolean hasWebSdk = false;
 
-        String vpkFileName = file.getName().replace(".json", ".vpk");
-        File vpkFile = new File(file.getParentFile(), vpkFileName);
+        File vpkFile = vpkFileFor(file);
         Icon vpkIcon = vpkFile.exists() ? ToolboxIcons.Vpk : null;
         Icon locateIcon = vpkFile.exists() ? AllIcons.General.Locate : null;
 
@@ -492,5 +598,60 @@ public class LocalPackagesPanel extends AbstractDeploymentPanel<File> {
                 hasSdk ? AllIcons.Actions.Checked : null,
                 hasWebSdk ? AllIcons.Actions.Checked : null
         });
+    }
+
+    /**
+     * Returns the VPK that building a package writes: {@code <package name>.vpk} beside its manifest.
+     * The package name comes from the manifest, so a renamed package still finds its VPK; the
+     * manifest file name is used when the manifest cannot be read.
+     *
+     * @param manifestFile the package manifest JSON file
+     * @return the expected VPK file, which may not exist yet
+     */
+    private static File vpkFileFor(File manifestFile) {
+        VpkBuildManifest manifest = VpkBuildManifest.load(manifestFile);
+        String packageName = manifest != null && manifest.getName() != null && !manifest.getName().isBlank()
+                ? manifest.getName()
+                : manifestFile.getName().replaceFirst("(?i)\\.json$", "");
+        return new File(manifestFile.getParentFile(), packageName + ".vpk");
+    }
+
+    /**
+     * Tells the user the package's VPK could not be found, so it needs to be built first.
+     *
+     * @param vpkFile the VPK that was expected
+     */
+    private void showVpkNotFound(File vpkFile) {
+        Messages.showErrorDialog(toolboxProject.getProject(),
+                "Could not find " + vpkFile.getName() + ". Build the package first.", "VPK Not Found");
+    }
+
+    /**
+     * Picks the first copy suffix, {@code -COPY}, {@code -COPY2}, {@code -COPY3} and so on, whose
+     * package folder does not exist yet, so making a copy never overwrites an earlier copy.
+     *
+     * @param packageName the name of the package being copied, or {@code null} when it has none
+     * @return the suffix to append to the package name and the manifest file name
+     */
+    private String findUnusedCopySuffix(String packageName) {
+        int copyNumber = 1;
+        while (true) {
+            String suffix = copyNumber == 1 ? "-COPY" : "-COPY" + copyNumber;
+            String candidateName = packageName != null ? packageName + suffix : suffix.substring(1);
+            if (!new File(toolboxProject.getVpkDirectory(), candidateName).exists()) {
+                return suffix;
+            }
+            copyNumber++;
+        }
+    }
+
+    /**
+     * The text shown when the table has no packages.
+     *
+     * @return the empty table text
+     */
+    @Override
+    protected String getEmptyTableText() {
+        return "No packages in this project. Click + to create one";
     }
 }

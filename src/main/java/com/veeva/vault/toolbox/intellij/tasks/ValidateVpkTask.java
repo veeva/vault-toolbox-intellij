@@ -43,18 +43,18 @@ public class ValidateVpkTask extends ToolboxModalTask {
                 return;
             }
 
-            indicator.setText("Uploading package for validation...");
+            indicator.setText("Uploading package for validation");
             validateResponse = validatePackage(virtualFile.getPath());
 
             if (toolboxProject.handleSessionExpiration(validateResponse)) {
                 validateResponse = null;
                 return;
             }
-        } catch (Exception e) {
-            if (toolboxProject.handleSessionExpiration(e)) {
+        } catch (Exception validateFailure) {
+            if (toolboxProject.handleSessionExpiration(validateFailure)) {
                 return;
             }
-            logger.error("Error validating package", e);
+            logger.error("Error validating package", validateFailure);
         }
     }
 
@@ -103,12 +103,12 @@ public class ValidateVpkTask extends ToolboxModalTask {
      * @return the resolved error message
      */
     private String resolveErrorMessage() {
-        String errorMsg = validateResponse.getResponseMessage();
+        String errorMessage = validateResponse.getResponseMessage();
 
         if (validateResponse.getResponseDetails() != null) {
             String packageError = validateResponse.getResponseDetails().getPackageError();
             if (packageError != null && !packageError.isEmpty()) {
-                errorMsg = packageError;
+                errorMessage = packageError;
             }
 
             if (validateResponse.getResponseDetails().getPackageSteps() != null) {
@@ -120,46 +120,46 @@ public class ValidateVpkTask extends ToolboxModalTask {
                         com.fasterxml.jackson.databind.JsonNode stepNode = mapper.readTree(stepJson);
 
                         String stepName = stepNode.path("step_name").asText("Step");
-                        String stepErrorStr = stepNode.path("step_error").asText();
+                        String stepErrorText = stepNode.path("step_error").asText();
 
                         java.util.List<String> innerErrors = new java.util.ArrayList<>();
                         findErrorMessages(stepNode.path("step_error_details"), innerErrors);
 
-                        if ((stepErrorStr != null && !stepErrorStr.isEmpty() && !"null".equals(stepErrorStr)) || !innerErrors.isEmpty()) {
+                        if ((stepErrorText != null && !stepErrorText.isEmpty() && !"null".equals(stepErrorText)) || !innerErrors.isEmpty()) {
                             if (stepsError.length() > 0) {
                                 stepsError.append("\n");
                             }
                             stepsError.append(stepName).append(":");
-                            if (stepErrorStr != null && !stepErrorStr.isEmpty() && !"null".equals(stepErrorStr)) {
-                                stepsError.append(" ").append(stepErrorStr);
+                            if (stepErrorText != null && !stepErrorText.isEmpty() && !"null".equals(stepErrorText)) {
+                                stepsError.append(" ").append(stepErrorText);
                             }
-                            for (String err : innerErrors) {
-                                if (err != null && !err.isEmpty() && !err.equals(stepErrorStr) && !"null".equals(err)) {
-                                    stepsError.append("\n  - ").append(err);
+                            for (String innerError : innerErrors) {
+                                if (innerError != null && !innerError.isEmpty() && !innerError.equals(stepErrorText) && !"null".equals(innerError)) {
+                                    stepsError.append("\n  - ").append(innerError);
                                 }
                             }
                         }
                     }
-                } catch (Exception e) {
-                    logger.warn("Error processing package steps JSON", e);
+                } catch (Exception parseFailure) {
+                    logger.warn("Error processing package steps JSON", parseFailure);
                 }
                 if (stepsError.length() > 0) {
-                    errorMsg = errorMsg + "\n\nDetails:\n" + stepsError.toString();
+                    errorMessage = errorMessage + "\n\nDetails:\n" + stepsError.toString();
                 }
             }
         }
 
-        if ((errorMsg == null || errorMsg.isEmpty())
+        if ((errorMessage == null || errorMessage.isEmpty())
                 && validateResponse.getErrors() != null
                 && !validateResponse.getErrors().isEmpty()) {
-            errorMsg = validateResponse.getErrors().get(0).getMessage();
+            errorMessage = validateResponse.getErrors().get(0).getMessage();
         }
 
-        if (errorMsg == null || errorMsg.isEmpty()) {
-            errorMsg = validateResponse.getResponseStatus();
+        if (errorMessage == null || errorMessage.isEmpty()) {
+            errorMessage = validateResponse.getResponseStatus();
         }
 
-        return errorMsg;
+        return errorMessage;
     }
 
     /**
@@ -211,12 +211,12 @@ public class ValidateVpkTask extends ToolboxModalTask {
         if (validateResponse.getResponseDetails() == null) {
             return;
         }
-        String pkgName = validateResponse.getResponseDetails().getPackageName();
+        String packageName = validateResponse.getResponseDetails().getPackageName();
         String author = validateResponse.getResponseDetails().getAuthor();
         String status = validateResponse.getResponseDetails().getPackageStatus();
 
-        if (pkgName != null && !pkgName.isEmpty()) {
-            message.append("\nPackage: " + pkgName);
+        if (packageName != null && !packageName.isEmpty()) {
+            message.append("\nPackage: " + packageName);
         }
         if (author != null && !author.isEmpty()) {
             message.append("\nAuthor: " + author);

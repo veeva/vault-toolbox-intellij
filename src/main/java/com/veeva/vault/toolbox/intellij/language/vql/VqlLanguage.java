@@ -10,6 +10,7 @@ public class VqlLanguage extends Language {
     /** The singleton instance of the VqlLanguage. */
     public static final VqlLanguage INSTANCE = new VqlLanguage();
 
+    /** Creates the language with the {@code VQL} identifier; use {@link #INSTANCE}. */
     private VqlLanguage() {
         super("VQL");
     }

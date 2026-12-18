@@ -1,6 +1,7 @@
 package com.veeva.vault.toolbox.intellij.ui;
 
 import com.intellij.openapi.ui.DialogWrapper;
+import com.veeva.vault.toolbox.core.auth.ApiAccessTokens;
 import com.intellij.openapi.ui.ValidationInfo;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.components.JBLabel;
@@ -72,7 +73,7 @@ public class CompareEnvironmentsDialog extends DialogWrapper {
         CUSTOM("Custom (__c)"),
         STANDARD("Standard (__v)"),
         SYSTEM("System (__sys)"),
-        OTHER("Other (__vs, __rim, …)");
+        OTHER("Other (such as __vs, __rim)");
 
         private final String label;
 
@@ -128,7 +129,7 @@ public class CompareEnvironmentsDialog extends DialogWrapper {
     private JBTextField usernameField;
     private JBPasswordField passwordField;
     private JBPasswordField sessionIdField;
-    private JBLabel credStatusLabel;
+    private JBLabel credentialStatusLabel;
 
     /**
      * Constructs the dialog.
@@ -172,12 +173,14 @@ public class CompareEnvironmentsDialog extends DialogWrapper {
             targetDnsCombo.addItem(dns);
         }
 
-        credStatusLabel = new JBLabel("");
-        credStatusLabel.setForeground(JBColor.namedColor("Label.infoForeground", JBColor.GRAY));
+        credentialStatusLabel = new JBLabel("");
+        credentialStatusLabel.setForeground(JBColor.namedColor("Label.infoForeground", JBColor.GRAY));
 
         usernameField = new JBTextField(28);
         passwordField = new JBPasswordField();
+        passwordField.setColumns(28);
         sessionIdField = new JBPasswordField();
+        sessionIdField.setColumns(28);
 
         JPanel basicPanel = FormBuilder.createFormBuilder()
                 .addLabeledComponent("Username:", usernameField)
@@ -185,20 +188,37 @@ public class CompareEnvironmentsDialog extends DialogWrapper {
                 .getPanel();
 
         JPanel sessionPanel = FormBuilder.createFormBuilder()
-                .addLabeledComponent("Session ID:", sessionIdField)
+                .addLabeledComponent("Session ID or API Token:", sessionIdField)
                 .getPanel();
 
         authTabs = new JBTabbedPane();
         authTabs.addTab("Basic Auth", basicPanel);
         authTabs.addTab("Session ID", sessionPanel);
 
-        targetDnsCombo.addActionListener(e -> loadSavedCredentials());
-        Component editorComp = targetDnsCombo.getEditor().getEditorComponent();
-        if (editorComp instanceof JTextField textField) {
+        targetDnsCombo.addActionListener(event -> loadSavedCredentials());
+        Component editorComponent = targetDnsCombo.getEditor().getEditorComponent();
+        if (editorComponent instanceof JTextField textField) {
             textField.getDocument().addDocumentListener(new DocumentListener() {
-                @Override public void insertUpdate(DocumentEvent e) { loadSavedCredentials(); }
-                @Override public void removeUpdate(DocumentEvent e) { loadSavedCredentials(); }
-                @Override public void changedUpdate(DocumentEvent e) { loadSavedCredentials(); }
+                /**
+                 * Reloads the saved credentials when text is typed into the target DNS.
+                 *
+                 * @param event the document change event
+                 */
+                @Override public void insertUpdate(DocumentEvent event) { loadSavedCredentials(); }
+
+                /**
+                 * Reloads the saved credentials when text is removed from the target DNS.
+                 *
+                 * @param event the document change event
+                 */
+                @Override public void removeUpdate(DocumentEvent event) { loadSavedCredentials(); }
+
+                /**
+                 * Reloads the saved credentials when attributes of the target DNS text change.
+                 *
+                 * @param event the document change event
+                 */
+                @Override public void changedUpdate(DocumentEvent event) { loadSavedCredentials(); }
             });
         }
 
@@ -207,7 +227,7 @@ public class CompareEnvironmentsDialog extends DialogWrapper {
                 .addSeparator(8)
                 .addLabeledComponent("Source Vault:", new JBLabel(activeDns != null ? activeDns : "(none)"))
                 .addLabeledComponent("Target Vault:", targetDnsCombo)
-                .addComponent(credStatusLabel)
+                .addComponent(credentialStatusLabel)
                 .addSeparator(4)
                 .addComponent(authTabs)
                 .addVerticalGap(4)
@@ -228,34 +248,35 @@ public class CompareEnvironmentsDialog extends DialogWrapper {
     private void loadSavedCredentials() {
         String dns = getTargetVaultDns();
         if (dns == null || dns.isBlank()) {
-            credStatusLabel.setText("");
+            credentialStatusLabel.setText("");
             return;
         }
 
-        SavedCredential cred = AppSettings.findCredentialByDns(dns);
-        if (cred == null) {
-            credStatusLabel.setText("");
+        SavedCredential savedCredential = AppSettings.findCredentialByDns(dns);
+        if (savedCredential == null) {
+            credentialStatusLabel.setText("");
             return;
         }
-        if (cred.authenticationType == Vault.AuthenticationType.BASIC) {
-            BasicAuth saved = VaultCredentialManager.getUsernamePasswordById(cred.id);
+        if (savedCredential.authenticationType == Vault.AuthenticationType.BASIC) {
+            BasicAuth saved = VaultCredentialManager.getUsernamePasswordById(savedCredential.id);
             if (saved != null && saved.getUsername() != null) {
                 usernameField.setText(saved.getUsername());
                 if (saved.getPassword() != null) passwordField.setText(saved.getPassword());
                 authTabs.setSelectedIndex(AUTH_TAB_BASIC);
-                credStatusLabel.setText("Saved credentials loaded");
+                credentialStatusLabel.setText("Saved credentials loaded");
                 return;
             }
         } else {
-            String sessionId = VaultCredentialManager.getSessionIdById(cred.id);
+            String sessionId = VaultCredentialManager.getSecretById(savedCredential.id, savedCredential.authenticationType);
             if (sessionId != null && !sessionId.isBlank()) {
                 sessionIdField.setText(sessionId);
                 authTabs.setSelectedIndex(AUTH_TAB_SESSION);
-                credStatusLabel.setText("Saved session ID loaded");
+                credentialStatusLabel.setText(savedCredential.authenticationType == Vault.AuthenticationType.API_TOKEN
+                        ? "Saved API access token loaded" : "Saved session ID loaded");
                 return;
             }
         }
-        credStatusLabel.setText("");
+        credentialStatusLabel.setText("");
     }
 
     /**
@@ -290,11 +311,11 @@ public class CompareEnvironmentsDialog extends DialogWrapper {
     @Override
     protected ValidationInfo doValidate() {
         if (!mdlCheckBox.isSelected() && !sdkCheckBox.isSelected()) {
-            return new ValidationInfo("Please select at least one comparison type.", mdlCheckBox);
+            return new ValidationInfo("Select at least one comparison type", mdlCheckBox);
         }
         String targetDns = getTargetVaultDns();
         if (targetDns == null || targetDns.isBlank()) {
-            return new ValidationInfo("Please enter a target Vault DNS.", targetDnsCombo);
+            return new ValidationInfo("Enter a target Vault DNS", targetDnsCombo);
         }
         if (targetDns.equalsIgnoreCase(toolboxProject.getVaultDNS())) {
             return new ValidationInfo("Target vault must differ from the source vault.", targetDnsCombo);
@@ -308,7 +329,7 @@ public class CompareEnvironmentsDialog extends DialogWrapper {
             }
         } else {
             if (sessionIdField.getPassword().length == 0) {
-                return new ValidationInfo("Session ID is required.", sessionIdField);
+                return new ValidationInfo("Session ID or API access token is required.", sessionIdField);
             }
         }
         return null;
@@ -333,7 +354,7 @@ public class CompareEnvironmentsDialog extends DialogWrapper {
      */
     public String getTargetVaultDns() {
         Object item = targetDnsCombo.getEditor().getItem();
-        return item instanceof String s ? s.trim() : null;
+        return item instanceof String dns ? dns.trim() : null;
     }
 
     /**
@@ -342,8 +363,11 @@ public class CompareEnvironmentsDialog extends DialogWrapper {
      * @return the authentication type
      */
     public Vault.AuthenticationType getAuthType() {
-        return authTabs.getSelectedIndex() == AUTH_TAB_BASIC
-                ? Vault.AuthenticationType.BASIC
+        if (authTabs.getSelectedIndex() == AUTH_TAB_BASIC) {
+            return Vault.AuthenticationType.BASIC;
+        }
+        return ApiAccessTokens.isApiAccessToken(new String(sessionIdField.getPassword()))
+                ? Vault.AuthenticationType.API_TOKEN
                 : Vault.AuthenticationType.SESSION_ID;
     }
 
@@ -366,11 +390,13 @@ public class CompareEnvironmentsDialog extends DialogWrapper {
     }
 
     /**
-     * Gets the target session ID.
+     * Gets the target session ID. An API access token is returned with the {@code Bearer} prefix,
+     * ready to be sent in place of a session ID.
      *
-     * @return the target session ID
+     * @return the target session ID or {@code Authorization} header value
      */
     public String getTargetSessionId() {
-        return new String(sessionIdField.getPassword());
+        String enteredValue = new String(sessionIdField.getPassword());
+        return ApiAccessTokens.isApiAccessToken(enteredValue) ? ApiAccessTokens.toAuthorizationValue(enteredValue) : enteredValue;
     }
 }

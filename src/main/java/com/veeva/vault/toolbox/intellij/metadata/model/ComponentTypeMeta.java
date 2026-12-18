@@ -23,6 +23,7 @@ public class ComponentTypeMeta {
         return name;
     }
 
+    /** @param name the component type name in MDL casing */
     public void setName(String name) {
         this.name = name;
     }
@@ -32,6 +33,7 @@ public class ComponentTypeMeta {
         return label;
     }
 
+    /** @param label the human-readable label, may be {@code null} */
     public void setLabel(String label) {
         this.label = label;
     }
@@ -41,6 +43,7 @@ public class ComponentTypeMeta {
         return attributesLoaded;
     }
 
+    /** @param attributesLoaded whether this type's attributes have been fetched and cached */
     public void setAttributesLoaded(boolean attributesLoaded) {
         this.attributesLoaded = attributesLoaded;
     }
@@ -50,6 +53,7 @@ public class ComponentTypeMeta {
         return attributesByName;
     }
 
+    /** @param attributesByName attributes keyed by attribute name; {@code null} is stored as an empty map */
     public void setAttributesByName(Map<String, AttributeMeta> attributesByName) {
         this.attributesByName = attributesByName != null ? attributesByName : new LinkedHashMap<>();
     }

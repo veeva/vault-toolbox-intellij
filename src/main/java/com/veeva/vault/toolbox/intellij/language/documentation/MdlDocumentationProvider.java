@@ -15,7 +15,6 @@ import com.veeva.vault.toolbox.intellij.metadata.model.FieldMeta;
 import com.veeva.vault.toolbox.intellij.metadata.model.ObjectMeta;
 import com.veeva.vault.toolbox.intellij.metadata.model.PicklistMeta;
 import com.veeva.vault.toolbox.intellij.metadata.model.PicklistValueMeta;
-import com.veeva.vault.toolbox.intellij.metadata.model.RelationshipMeta;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -28,30 +27,55 @@ public class MdlDocumentationProvider extends AbstractDocumentationProvider {
 
     private static final int MAX_ROWS = 100;
 
+    /**
+     * Returns the token under the caret as the element to document. MDL references are plain
+     * tokens with no {@code PsiReference}, so the context element itself is documented.
+     *
+     * @param editor         the editor showing the file
+     * @param file           the file being documented
+     * @param contextElement the leaf element under the caret, or {@code null}
+     * @param targetOffset   the caret offset in the file
+     * @return the context element, or {@code null} when there is none
+     */
     @Nullable
     @Override
     public PsiElement getCustomDocumentationElement(Editor editor, PsiFile file,
                                                     @Nullable PsiElement contextElement, int targetOffset) {
-        // MDL references are plain tokens (no PsiReference); document the token under the caret.
         return contextElement;
     }
 
+    /**
+     * Returns the one-line hover summary for an MDL reference, made of its kind and name.
+     *
+     * @param element         the element being documented
+     * @param originalElement the element under the mouse, preferred when not {@code null}
+     * @return the kind and name of the reference, or {@code null} when the token is not a reference
+     */
     @Nullable
     @Override
     public String getQuickNavigateInfo(PsiElement element, PsiElement originalElement) {
-        MdlReferenceResolver.Ref ref = MdlReferenceResolver.resolve(originalElement != null ? originalElement : element);
-        if (ref == null || ref.kind == RefKind.NONE) {
+        MdlReferenceResolver.Ref reference = MdlReferenceResolver.resolve(originalElement != null ? originalElement : element);
+        if (reference == null || reference.kind == RefKind.NONE) {
             return null;
         }
-        return ref.kind + " " + ref.name;
+        return reference.kind + " " + reference.name;
     }
 
+    /**
+     * Builds the Quick Documentation HTML for an MDL reference from the cached vault schema.
+     * Returns {@code null} when the token is not a reference, the project has no metadata
+     * service, or the metadata index is not built yet.
+     *
+     * @param element         the element being documented
+     * @param originalElement the element under the caret, preferred when not {@code null}
+     * @return the documentation HTML, or {@code null} when nothing can be shown
+     */
     @Nullable
     @Override
     public String generateDoc(PsiElement element, @Nullable PsiElement originalElement) {
         PsiElement leaf = originalElement != null ? originalElement : element;
-        MdlReferenceResolver.Ref ref = MdlReferenceResolver.resolve(leaf);
-        if (ref == null) {
+        MdlReferenceResolver.Ref reference = MdlReferenceResolver.resolve(leaf);
+        if (reference == null) {
             return null;
         }
         MetadataService service = MetadataService.getInstance(leaf.getProject());
@@ -62,38 +86,44 @@ public class MdlDocumentationProvider extends AbstractDocumentationProvider {
         if (!index.isReady()) {
             return null;
         }
-        switch (ref.kind) {
+        switch (reference.kind) {
             case OBJECT:
-                return objectDoc(service, index, ref.name);
+                return objectDocumentation(service, index, reference.name);
             case PICKLIST:
-                return picklistDoc(service, index, ref.name);
+                return picklistDocumentation(service, index, reference.name);
             case COMPONENT_TYPE:
-                return componentTypeDoc(service, index, ref.name);
+                return componentTypeDocumentation(service, index, reference.name);
             case FIELD:
-                return fieldDoc(service, index, ref.objectContext, ref.name);
+                return fieldDocumentation(service, index, reference.objectContext, reference.name);
             default:
                 return null;
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // HTML builders
-    // ---------------------------------------------------------------------------------------
-
-    private String objectDoc(MetadataService service, MetadataIndex index, String name) {
+    /**
+     * Builds the documentation HTML for an object: its heading, field count, and up to
+     * {@link #MAX_ROWS} fields with their types and referenced object or picklist. When the
+     * object's fields are not cached yet, starts loading them and shows a loading note.
+     *
+     * @param service the metadata service used to load missing fields
+     * @param index   the cached metadata index
+     * @param name    the object name
+     * @return the documentation HTML, or {@code null} when the object is not in the index
+     */
+    private String objectDocumentation(MetadataService service, MetadataIndex index, String name) {
         ObjectMeta object = index.object(name);
         if (object == null) {
             return null;
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append(heading("Object", name, object.getLabel()));
+        StringBuilder html = new StringBuilder();
+        html.append(heading("Object", name, object.getLabel()));
         if (index.fieldsLoaded(name)) {
-            sb.append(row("Fields", String.valueOf(object.getFieldsByName().size())));
-            sb.append("<hr/>");
+            html.append(row("Fields", String.valueOf(object.getFieldsByName().size())));
+            html.append("<hr/>");
             int count = 0;
             for (FieldMeta field : index.fieldsFor(name)) {
                 if (count++ >= MAX_ROWS) {
-                    sb.append("…<br/>");
+                    html.append("<i>More not shown</i><br/>");
                     break;
                 }
                 String detail = field.getType() != null ? field.getType() : "";
@@ -102,105 +132,157 @@ public class MdlDocumentationProvider extends AbstractDocumentationProvider {
                 } else if (field.getPicklist() != null) {
                     detail += " → " + field.getPicklist();
                 }
-                sb.append(escape(field.getName())).append("&nbsp;&nbsp;<i>").append(escape(detail)).append("</i><br/>");
+                html.append(escape(field.getName())).append("&nbsp;&nbsp;<i>").append(escape(detail)).append("</i><br/>");
             }
         } else {
             service.ensureObjectFieldsLoaded(name);
-            sb.append("<hr/><i>Loading fields…</i>");
+            html.append("<hr/><i>Loading fields</i>");
         }
-        return sb.toString();
+        return html.toString();
     }
 
-    private String picklistDoc(MetadataService service, MetadataIndex index, String name) {
+    /**
+     * Builds the documentation HTML for a picklist: its heading, value count, and up to
+     * {@link #MAX_ROWS} values with their labels. When the values are not cached yet, starts
+     * loading them and shows a loading note.
+     *
+     * @param service the metadata service used to load missing values
+     * @param index   the cached metadata index
+     * @param name    the picklist name
+     * @return the documentation HTML, or {@code null} when the picklist is not in the index
+     */
+    private String picklistDocumentation(MetadataService service, MetadataIndex index, String name) {
         PicklistMeta picklist = index.picklist(name);
         if (picklist == null) {
             return null;
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append(heading("Picklist", name, picklist.getLabel()));
+        StringBuilder html = new StringBuilder();
+        html.append(heading("Picklist", name, picklist.getLabel()));
         if (index.valuesLoaded(name)) {
-            sb.append(row("Values", String.valueOf(picklist.getValuesByName().size())));
-            sb.append("<hr/>");
+            html.append(row("Values", String.valueOf(picklist.getValuesByName().size())));
+            html.append("<hr/>");
             int count = 0;
             for (PicklistValueMeta value : index.valuesFor(name)) {
                 if (count++ >= MAX_ROWS) {
-                    sb.append("…<br/>");
+                    html.append("<i>More not shown</i><br/>");
                     break;
                 }
                 String label = value.getLabel() != null ? "&nbsp;&nbsp;<i>" + escape(value.getLabel()) + "</i>" : "";
-                sb.append(escape(value.getName())).append(label).append("<br/>");
+                html.append(escape(value.getName())).append(label).append("<br/>");
             }
         } else {
             service.ensurePicklistValuesLoaded(name);
-            sb.append("<hr/><i>Loading values…</i>");
+            html.append("<hr/><i>Loading values</i>");
         }
-        return sb.toString();
+        return html.toString();
     }
 
-    private String componentTypeDoc(MetadataService service, MetadataIndex index, String name) {
+    /**
+     * Builds the documentation HTML for a component type: its heading, attribute count, and up
+     * to {@link #MAX_ROWS} attributes with their types. When the attributes are not cached yet,
+     * starts loading them and shows a loading note.
+     *
+     * @param service the metadata service used to load missing attributes
+     * @param index   the cached metadata index
+     * @param name    the component type name
+     * @return the documentation HTML, or {@code null} when the component type is not in the index
+     */
+    private String componentTypeDocumentation(MetadataService service, MetadataIndex index, String name) {
         ComponentTypeMeta type = index.componentType(name);
         if (type == null) {
             return null;
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append(heading("Component Type", name, type.getLabel()));
+        StringBuilder html = new StringBuilder();
+        html.append(heading("Component Type", name, type.getLabel()));
         if (index.attributesLoaded(name)) {
-            sb.append(row("Attributes", String.valueOf(type.getAttributesByName().size())));
-            sb.append("<hr/>");
+            html.append(row("Attributes", String.valueOf(type.getAttributesByName().size())));
+            html.append("<hr/>");
             int count = 0;
             for (AttributeMeta attribute : index.attributesFor(name)) {
                 if (count++ >= MAX_ROWS) {
-                    sb.append("…<br/>");
+                    html.append("<i>More not shown</i><br/>");
                     break;
                 }
                 String detail = attribute.getType() != null ? attribute.getType() : "";
-                sb.append(escape(attribute.getName())).append("&nbsp;&nbsp;<i>").append(escape(detail)).append("</i><br/>");
+                html.append(escape(attribute.getName())).append("&nbsp;&nbsp;<i>").append(escape(detail)).append("</i><br/>");
             }
         } else {
             service.ensureComponentTypeAttributesLoaded(name);
-            sb.append("<hr/><i>Loading attributes…</i>");
+            html.append("<hr/><i>Loading attributes</i>");
         }
-        return sb.toString();
+        return html.toString();
     }
 
-    private String fieldDoc(MetadataService service, MetadataIndex index, String objectContext, String fieldName) {
+    /**
+     * Builds the documentation HTML for a field of an object: its owning object, type,
+     * referenced object, picklist, and whether it is required. When the object's fields are not
+     * cached yet, starts loading them and shows a loading note.
+     *
+     * @param service       the metadata service used to load missing fields
+     * @param index         the cached metadata index
+     * @param objectContext the name of the object that owns the field, or {@code null} when unknown
+     * @param fieldName     the field name
+     * @return the documentation HTML, or {@code null} when the object is unknown or has no such field
+     */
+    private String fieldDocumentation(MetadataService service, MetadataIndex index, String objectContext, String fieldName) {
         if (objectContext == null) {
             return null;
         }
         if (!index.fieldsLoaded(objectContext)) {
             service.ensureObjectFieldsLoaded(objectContext);
-            return heading("Field", fieldName, null) + "<hr/><i>Loading " + escape(objectContext) + " fields…</i>";
+            return heading("Field", fieldName, null) + "<hr/><i>Loading " + escape(objectContext) + " fields</i>";
         }
         ObjectMeta object = index.object(objectContext);
         FieldMeta field = object != null ? object.getFieldsByName().get(fieldName) : null;
         if (field == null) {
             return null;
         }
-        StringBuilder sb = new StringBuilder();
-        sb.append(heading("Field", fieldName, field.getLabel()));
-        sb.append(row("On object", objectContext));
+        StringBuilder html = new StringBuilder();
+        html.append(heading("Field", fieldName, field.getLabel()));
+        html.append(row("On object", objectContext));
         if (field.getType() != null) {
-            sb.append(row("Type", field.getType()));
+            html.append(row("Type", field.getType()));
         }
         if (field.getReferencedObject() != null) {
-            sb.append(row("References", field.getReferencedObject()));
+            html.append(row("References", field.getReferencedObject()));
         }
         if (field.getPicklist() != null) {
-            sb.append(row("Picklist", field.getPicklist()));
+            html.append(row("Picklist", field.getPicklist()));
         }
-        sb.append(row("Required", field.isRequired() ? "Yes" : "No"));
-        return sb.toString();
+        html.append(row("Required", field.isRequired() ? "Yes" : "No"));
+        return html.toString();
     }
 
+    /**
+     * Builds the documentation heading: the bold name, then the kind and optional label.
+     *
+     * @param kind  the kind of definition, such as {@code Object} or {@code Picklist}
+     * @param name  the definition name
+     * @param label the display label, or {@code null} when there is none
+     * @return the heading HTML
+     */
     private String heading(String kind, String name, @Nullable String label) {
         String labelPart = label != null && !label.isEmpty() ? " — " + escape(label) : "";
         return "<b>" + escape(name) + "</b><br/>" + kind + labelPart + "<br/>";
     }
 
+    /**
+     * Builds one {@code key: value} line of the documentation, escaping the value.
+     *
+     * @param key   the line caption
+     * @param value the line value
+     * @return the line HTML
+     */
     private String row(String key, String value) {
         return key + ": " + escape(value) + "<br/>";
     }
 
+    /**
+     * Escapes text for safe use in the documentation HTML.
+     *
+     * @param text the text to escape, or {@code null}
+     * @return the escaped text, or an empty string when {@code text} is {@code null}
+     */
     private String escape(String text) {
         return text == null ? "" : XmlStringUtil.escapeString(text);
     }

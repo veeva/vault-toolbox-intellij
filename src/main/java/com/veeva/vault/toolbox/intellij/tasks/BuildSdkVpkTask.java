@@ -6,6 +6,9 @@ import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VfsUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.veeva.vault.toolbox.core.config.VaultPackage;
+import com.veeva.vault.toolbox.core.models.VpkBuildManifest;
+import com.veeva.vault.toolbox.core.vpk.UnorderedPackageLayout;
+import com.veeva.vault.toolbox.intellij.settings.AppSettings;
 import com.veeva.vault.toolbox.core.utils.FileIO;
 import com.veeva.vault.toolbox.intellij.ui.Message;
 import org.apache.commons.io.FileUtils;
@@ -15,6 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
+import java.util.List;
 
 /**
  * Builds a Java SDK VPK from the Java sources rooted at the supplied virtual file.
@@ -25,16 +29,19 @@ public class BuildSdkVpkTask extends ToolboxTask {
     private static final Logger logger = LoggerFactory.getLogger(BuildSdkVpkTask.class);
     private static final String JAVA_SOURCE_ROOT = "/src/main/java/com/veeva/vault/custom";
 
-    private final VirtualFile virtualFile;
+    private final VirtualFile sdkSourceRoot;
     private File vpkOutputFolder;
+    private boolean buildFailed;
 
     /**
-     * @param project     the IntelliJ project, may be {@code null}
-     * @param virtualFile the root directory containing the Java SDK sources to package
+     * Creates a task that packages the Java SDK sources under the given directory.
+     *
+     * @param project       the IntelliJ project, may be {@code null}
+     * @param sdkSourceRoot the root directory containing the Java SDK sources to package
      */
-    public BuildSdkVpkTask(@Nullable Project project, @NotNull VirtualFile virtualFile) {
+    public BuildSdkVpkTask(@Nullable Project project, @NotNull VirtualFile sdkSourceRoot) {
         super(project, "Building VPK");
-        this.virtualFile = virtualFile;
+        this.sdkSourceRoot = sdkSourceRoot;
     }
 
     /**
@@ -47,8 +54,8 @@ public class BuildSdkVpkTask extends ToolboxTask {
         try {
             createVpk();
         }
-        catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        catch (Exception buildFailure) {
+            logger.error(buildFailure.getMessage(), buildFailure);
         }
     }
 
@@ -58,8 +65,8 @@ public class BuildSdkVpkTask extends ToolboxTask {
      */
     private void createVpk() {
         try {
-            String packageName = virtualFile.getPath();
-            packageName = packageName.substring(packageName.lastIndexOf(JAVA_SOURCE_ROOT));
+            String javaSourcePath = sdkSourceRoot.getPath();
+            javaSourcePath = javaSourcePath.substring(javaSourcePath.lastIndexOf(JAVA_SOURCE_ROOT));
 
             File projectVpkFolder = new File(toolboxProject.getVpkDirectory().getPath(), toolboxProject.getProject().getName());
             vpkOutputFolder = projectVpkFolder;
@@ -67,8 +74,8 @@ public class BuildSdkVpkTask extends ToolboxTask {
             if (buildDirectory.exists()) {
                 try {
                     FileUtils.deleteDirectory(buildDirectory);
-                } catch (Exception e) {
-                    logger.error(e.getMessage(), e);
+                } catch (Exception deleteFailure) {
+                    logger.error(deleteFailure.getMessage(), deleteFailure);
                 }
             }
 
@@ -87,6 +94,11 @@ public class BuildSdkVpkTask extends ToolboxTask {
             vaultPackage.setDescription("VPK Deployment SDK");
             vaultPackage.setSummary("VPK Deployment SDK");
 
+            if (AppSettings.getDefaultVpkFormat() == VpkBuildManifest.Format.UNORDERED) {
+                createUnorderedVpk(vaultPackage, projectVpkFolder, buildDirectory, javaSourcePath);
+                return;
+            }
+
             vaultPackage.createXmlFile(buildDirectory);
 
             File componentBuildDirectory = new File(buildDirectory, "/components");
@@ -95,22 +107,84 @@ public class BuildSdkVpkTask extends ToolboxTask {
             copyToBuild(componentBuildDirectory, componentDirectory, "");
 
             File codeBuildDirectory = new File(buildDirectory, "/javasdk");
-            copyToBuild(codeBuildDirectory, virtualFile, packageName);
+            copyToBuild(codeBuildDirectory, sdkSourceRoot, javaSourcePath);
 
             File vpkFile = new File(projectVpkFolder.getPath(), "/" + toolboxProject.getProject().getName() + ".vpk");
             vaultPackage.pack(buildDirectory, vpkFile);
 
-            VirtualFile vProjectVpkFolder = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(projectVpkFolder);
-            if (vProjectVpkFolder != null) {
-                vProjectVpkFolder.refresh(false, true);
+            VirtualFile projectVpkVirtualFolder = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(projectVpkFolder);
+            if (projectVpkVirtualFolder != null) {
+                projectVpkVirtualFolder.refresh(false, true);
             }
 
             Message message = toolboxProject.newMessage();
             message.append("Created VPK package : " + vaultPackage.getName() + "\n");
             message.showInformation();
         }
-        catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        catch (Exception buildFailure) {
+            logger.error(buildFailure.getMessage(), buildFailure);
+        }
+    }
+
+    /**
+     * Unordered (26R3+) variant: lays out {@code mdl/deploy/**} by component type and name instead of
+     * copying it verbatim, validates the whole package first, and writes nothing on errors.
+     *
+     * @param vaultPackage     the package descriptor whose manifest is written into the build directory
+     * @param projectVpkFolder the folder that receives the finished {@code .vpk} file
+     * @param buildDirectory   the staging directory the package is assembled in
+     * @param javaSourcePath   the Java source path, relative to the project, copied under {@code javasdk/}
+     * @throws Exception if writing the manifest, the component layout, or the archive fails
+     */
+    private void createUnorderedVpk(VaultPackage vaultPackage, File projectVpkFolder, File buildDirectory,
+                                    String javaSourcePath) throws Exception {
+        File deployComponentDirectory = new File(toolboxProject.getMdlDirectory().getPath(), "deploy");
+        UnorderedPackageLayout.Plan plan = deployComponentDirectory.isDirectory()
+                ? UnorderedPackageLayout.planFromDeployDirectory(deployComponentDirectory, true, false)
+                : UnorderedPackageLayout.plan(new UnorderedPackageLayout.Inputs(
+                        List.of(), List.of(), List.of(), List.of(), true, false));
+
+        if (plan.hasErrors()) {
+            buildFailed = true;
+            Message message = toolboxProject.newMessage();
+            message.setTitle("VPK Not Built");
+            message.append("The package was not built. Fix these problems in mdl/deploy and build again:", true);
+            for (String error : plan.errors()) {
+                message.append(" • " + error, true);
+            }
+            message.showError();
+            return;
+        }
+
+        vaultPackage.createUnorderedXmlFile(buildDirectory);
+        UnorderedPackageLayout.write(plan, buildDirectory);
+        copyToBuild(new File(buildDirectory, "/javasdk"), sdkSourceRoot, javaSourcePath);
+
+        File vpkFile = new File(projectVpkFolder.getPath(), "/" + toolboxProject.getProject().getName() + ".vpk");
+        vaultPackage.packUnordered(buildDirectory, vpkFile);
+
+        VirtualFile projectVpkVirtualFolder = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(projectVpkFolder);
+        if (projectVpkVirtualFolder != null) {
+            projectVpkVirtualFolder.refresh(false, true);
+        }
+
+        Message message = toolboxProject.newMessage();
+        message.append("Created unordered VPK package : " + vaultPackage.getName(), true);
+        message.append(plan.componentCount() + " component(s) laid out by type from mdl/deploy.", true);
+        boolean hasNotes = !plan.warnings().isEmpty() || !plan.skippedFiles().isEmpty();
+        for (String warning : plan.warnings()) {
+            message.append(" • " + warning, true);
+        }
+        if (!plan.skippedFiles().isEmpty()) {
+            message.append("Skipped (not a component or data file):", true);
+            for (String skipped : plan.skippedFiles()) {
+                message.append(" • " + skipped, true);
+            }
+        }
+        if (hasNotes) {
+            message.showWarning();
+        } else {
+            message.showInformation();
         }
     }
 
@@ -135,14 +209,14 @@ public class BuildSdkVpkTask extends ToolboxTask {
                     File targetFile = new File(vpkBuildDirectory, parentName + "/" + childFile.getName());
                     try {
                         FileUtils.writeStringToFile(targetFile, new String(childFile.contentsToByteArray()), "UTF-8");
-                    } catch (Exception e) {
-                        logger.error(e.getMessage(), e);
+                    } catch (Exception copyFailure) {
+                        logger.error(copyFailure.getMessage(), copyFailure);
                     }
                 }
             }
         }
-        catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        catch (Exception copyFailure) {
+            logger.error(copyFailure.getMessage(), copyFailure);
         }
     }
 
@@ -153,18 +227,18 @@ public class BuildSdkVpkTask extends ToolboxTask {
     public void onSuccess() {
         super.onSuccess();
         try {
-            if (toolboxProject != null) {
+            if (toolboxProject != null && !buildFailed) {
                 Message message = toolboxProject.newMessage();
                 message.setTitle("VPK");
                 message.append("VPK Created");
                 message.showInformation();
 
-                VirtualFile vDir = VfsUtil.findFileByIoFile(vpkOutputFolder, true);
-                selectInProjectView(vDir);
+                VirtualFile vpkOutputVirtualFolder = VfsUtil.findFileByIoFile(vpkOutputFolder, true);
+                selectInProjectView(vpkOutputVirtualFolder);
             }
         }
-        catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        catch (Exception completionFailure) {
+            logger.error(completionFailure.getMessage(), completionFailure);
         }
     }
 }

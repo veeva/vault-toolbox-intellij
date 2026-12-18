@@ -17,6 +17,16 @@ import org.jetbrains.annotations.Nullable;
  */
 public class MdlGotoDeclarationHandler implements GotoDeclarationHandler {
 
+    /**
+     * Resolves the MDL reference under the caret and returns the PSI file of the matching
+     * extracted {@code .mdl} definition.
+     *
+     * @param sourceElement the element under the caret, may be {@code null}
+     * @param offset        the caret offset in the editor (not used)
+     * @param editor        the editor the navigation was invoked from (not used)
+     * @return a single-element array holding the target file, or {@code null} when the element
+     * is not an MDL reference or no matching definition file exists
+     */
     @Nullable
     @Override
     public PsiElement[] getGotoDeclarationTargets(@Nullable PsiElement sourceElement, int offset, Editor editor) {

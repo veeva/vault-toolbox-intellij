@@ -20,9 +20,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Provides an interface to interact with a SQLite database.
+ * Provides an interface to interact with a SQLite database. Close it when done, so the connection's
+ * lock on the database file is released.
  */
-public class Sqlite {
+public class Sqlite implements AutoCloseable {
 
     private static final Logger logger = LoggerFactory.getLogger(Sqlite.class);
 
@@ -48,8 +49,8 @@ public class Sqlite {
             Class.forName("org.sqlite.JDBC");
             conn = DriverManager.getConnection("jdbc:sqlite:" + dbFile.getAbsolutePath());
             dbMetadata = conn.getMetaData();
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        } catch (Exception exception) {
+            logger.error(exception.getMessage(), exception);
         }
     }
 
@@ -124,7 +125,7 @@ public class Sqlite {
         int fieldCount = 0;
         for (String fieldName : data.getFieldNames()) {
             fieldCount++;
-            sqlBuilder.append("\"").append(data.get(fieldName)).append("\"");
+            sqlBuilder.append(toSqlLiteral(data.get(fieldName)));
             if (fieldCount < data.getFieldNames().size()) {
                 sqlBuilder.append(",");
             }
@@ -149,7 +150,7 @@ public class Sqlite {
         int fieldCount = 0;
         for (String fieldName : data.getFieldNames()) {
             fieldCount++;
-            sqlBuilder.append("\"").append(data.get(fieldName)).append("\"");
+            sqlBuilder.append(toSqlLiteral(data.get(fieldName)));
             if (fieldCount < data.getFieldNames().size()) {
                 sqlBuilder.append(",");
             }
@@ -197,24 +198,26 @@ public class Sqlite {
      */
     public void flushBuilders() {
         try {
-            StringBuilder sb = new StringBuilder();
-            sb.append("BEGIN TRANSACTION;\n");
+            StringBuilder transactionScript = new StringBuilder();
+            transactionScript.append("BEGIN TRANSACTION;\n");
             tableToStatementBuilder.values()
                     .stream()
                     .map(builder -> builder.append(";\n").toString())
-                    .forEach(statement -> sb.append(statement));
-            sb.append("COMMIT;\n");
-            
-            execute(sb.toString());
-            
+                    .forEach(statement -> transactionScript.append(statement));
+            transactionScript.append("COMMIT;\n");
+
+            if (!runScript(transactionScript.toString())) {
+                runScript("ROLLBACK;");
+            }
+
             tableToStatementBuilder
                     .values()
                     .forEach(builder -> builder.setLength(0));
             tableToStatementCount
                     .values()
                     .forEach(counter -> counter.set(0));
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        } catch (Exception exception) {
+            logger.error(exception.getMessage(), exception);
         }
     }
 
@@ -228,8 +231,8 @@ public class Sqlite {
                 sqlCachedStatements.setLength(0);
                 numStatements = 0;
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        } catch (Exception exception) {
+            logger.error(exception.getMessage(), exception);
         }
     }
 
@@ -243,8 +246,8 @@ public class Sqlite {
         try {
             Statement stmt = conn.createStatement();
             return stmt.executeQuery(sql);
-        } catch (SQLException e) {
-            logger.error(e.getMessage(), e);
+        } catch (SQLException exception) {
+            logger.error(exception.getMessage(), exception);
             return null;
         }
     }
@@ -255,13 +258,53 @@ public class Sqlite {
      * @param sql the SQL statement to execute
      */
     public void execute(String sql) {
-        if (sql != null && !sql.isEmpty()) {
-            try {
-                Statement stmt = conn.createStatement();
-                stmt.executeUpdate(sql);
-            } catch (SQLException e) {
-                logger.error("Error executing SQL: {}", sql, e);
-            }
+        runScript(sql);
+    }
+
+    /**
+     * Runs the given SQL script and reports whether it ran to the end. SQLite stops a script at its first
+     * failing statement, so a {@code false} result can leave an opened transaction behind.
+     *
+     * @param sql the SQL script to run
+     * @return {@code true} if the script ran without error, or there was nothing to run
+     */
+    private boolean runScript(String sql) {
+        if (sql == null || sql.isEmpty()) {
+            return true;
+        }
+        try (Statement statement = conn.createStatement()) {
+            statement.executeUpdate(sql);
+            return true;
+        } catch (SQLException exception) {
+            logger.error("Error executing SQL: {}", sql, exception);
+            return false;
+        }
+    }
+
+    /**
+     * Writes a value as a single-quoted SQL string literal, doubling any single quotes inside it. A
+     * double-quoted value is not a string literal in SQLite: it is read as a column name when one matches,
+     * and a double quote inside the value ends it early.
+     *
+     * @param value the value to write; {@code null} is written as the text {@code null}, as before
+     * @return the SQL string literal
+     */
+    static String toSqlLiteral(Object value) {
+        return "'" + String.valueOf(value).replace("'", "''") + "'";
+    }
+
+    /**
+     * Closes the database connection, releasing the lock SQLite holds on the database file.
+     */
+    @Override
+    public void close() {
+        if (conn == null) {
+            return;
+        }
+        try {
+            conn.close();
+        } catch (SQLException exception) {
+            logger.error(exception.getMessage(), exception);
         }
     }
 
@@ -298,8 +341,8 @@ public class Sqlite {
                 }
             }
             return tableNames;
-        } catch (SQLException e) {
-            logger.error(e.getMessage(), e);
+        } catch (SQLException exception) {
+            logger.error(exception.getMessage(), exception);
             return null;
         }
     }
@@ -319,8 +362,8 @@ public class Sqlite {
                 model.set(fieldName, resultSet.getString(fieldName));
             }
             return model;
-        } catch (SQLException e) {
-            logger.error(e.getMessage(), e);
+        } catch (SQLException exception) {
+            logger.error(exception.getMessage(), exception);
             return null;
         }
     }
@@ -346,8 +389,8 @@ public class Sqlite {
             }
 
             execute(sqlBuilder.toString());
-        } catch (Exception e) {
-            logger.error("Error merging tables", e);
+        } catch (Exception exception) {
+            logger.error("Error merging tables", exception);
         }
     }
 }

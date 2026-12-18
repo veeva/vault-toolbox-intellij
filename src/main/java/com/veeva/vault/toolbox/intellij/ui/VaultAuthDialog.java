@@ -3,6 +3,8 @@ package com.veeva.vault.toolbox.intellij.ui;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.DialogWrapper;
+import com.veeva.vault.toolbox.core.api.VaultSignIn;
+import com.veeva.vault.toolbox.core.auth.ApiAccessTokens;
 import com.veeva.vault.toolbox.intellij.credentials.BasicAuth;
 import com.veeva.vault.toolbox.intellij.credentials.VaultCredentialManager;
 import com.veeva.vault.toolbox.intellij.project.ToolboxProject;
@@ -100,38 +102,39 @@ public class VaultAuthDialog extends DialogWrapper {
             return;
         }
 
-        LoginPanel.LoginCredentials creds = loginPanel.extractCredentials();
-        if (!creds.isValid) return;
+        LoginPanel.LoginCredentials loginCredentials = loginPanel.extractCredentials();
+        if (!loginCredentials.isValid) return;
 
-        String effectiveDns = dns != null ? dns : creds.vaultDns.trim();
+        String effectiveDns = dns != null ? dns : loginCredentials.vaultDns.trim();
 
         final VaultClient[] result = {null};
-        final String[] errorMsg = {null};
+        final String[] errorMessage = {null};
 
         ProgressManager.getInstance().runProcessWithProgressSynchronously(() -> {
             try {
-                result[0] = buildVaultClient(effectiveDns, creds.isBasicAuth,
-                        creds.username  != null ? creds.username  : "",
-                        creds.password  != null ? creds.password  : "",
-                        creds.sessionId != null ? creds.sessionId : "");
-            } catch (Exception e) {
-                errorMsg[0] = e.getMessage();
+                result[0] = buildVaultClient(effectiveDns, loginCredentials.isBasicAuthentication,
+                        loginCredentials.username  != null ? loginCredentials.username  : "",
+                        loginCredentials.password  != null ? loginCredentials.password  : "",
+                        loginCredentials.isBasicAuthentication ? "" : loginCredentials.secret());
+            } catch (Exception authenticationFailure) {
+                errorMessage[0] = authenticationFailure.getMessage();
             }
-        }, "Authenticating " + effectiveDns + "…", false, project);
+        }, "Authenticating " + effectiveDns, false, project);
 
-        if (errorMsg[0] != null) { setErrorText("Connection failed: " + errorMsg[0]); return; }
-        if (result[0] == null || !result[0].hasSessionId()) {
+        if (errorMessage[0] != null) { setErrorText("Connection failed: " + errorMessage[0]); return; }
+        if (!VaultSignIn.isSignedIn(result[0])) {
             setErrorText("Authentication failed. Check your credentials."); return;
         }
 
-        LoginPanel.PendingCredentialSave pending = LoginPanel.checkCredentialForSave(
-                effectiveDns, creds.isBasicAuth,
-                creds.username != null ? creds.username : "",
-                creds.password != null ? creds.password : "",
-                creds.sessionId != null ? creds.sessionId : "",
-                null // we don't have loadedCredential from VaultAuthDialog easily, but it's fine, checkCredentialForSave handles null
-        );
+        loginCredentials.vaultDns = effectiveDns;
+        if (loginCredentials.authenticationType == Vault.AuthenticationType.SESSION_ID
+                && ApiAccessTokens.isApiAccessToken(loginCredentials.sessionId)) {
+            loginCredentials.authenticationType = Vault.AuthenticationType.API_TOKEN;
+            loginCredentials.apiToken = ApiAccessTokens.toAuthorizationValue(loginCredentials.sessionId);
+        }
+        LoginPanel.PendingCredentialSave pending = LoginPanel.checkCredentialForSave(loginCredentials, loginPanel.loadedCredential);
         if (pending != null) {
+            pending.signedInClient = result[0];
             toolboxProject.promptToSaveCredential(pending);
         }
 
@@ -163,20 +166,20 @@ public class VaultAuthDialog extends DialogWrapper {
      * @return a valid VaultClient if successful, otherwise null
      */
     static @Nullable VaultClient tryAutoLogin(String dns) {
-        SavedCredential cred = AppSettings.findCredentialByDns(dns);
-        if (cred == null) return null;
-        if (cred.authenticationType == Vault.AuthenticationType.BASIC) {
-            BasicAuth saved = VaultCredentialManager.getUsernamePasswordById(cred.id);
+        SavedCredential savedCredential = AppSettings.findCredentialByDns(dns);
+        if (savedCredential == null) return null;
+        if (savedCredential.authenticationType == Vault.AuthenticationType.BASIC) {
+            BasicAuth saved = VaultCredentialManager.getUsernamePasswordById(savedCredential.id);
             if (saved != null && saved.getUsername() != null) {
-                VaultClient c = buildVaultClient(dns, true,
+                VaultClient client = buildVaultClient(dns, true,
                         saved.getUsername(), saved.getPassword() != null ? saved.getPassword() : "", "");
-                if (c != null && c.hasSessionId()) return c;
+                if (VaultSignIn.isSignedIn(client)) return client;
             }
         } else {
-            String session = VaultCredentialManager.getSessionIdById(cred.id);
+            String session = VaultCredentialManager.getSecretById(savedCredential.id, savedCredential.authenticationType);
             if (session != null && !session.isBlank()) {
-                VaultClient c = buildVaultClient(dns, false, "", "", session);
-                if (c != null && c.hasSessionId()) return c;
+                VaultClient client = buildVaultClient(dns, false, "", "", session);
+                if (VaultSignIn.isSignedIn(client)) return client;
             }
         }
         return null;
@@ -185,50 +188,49 @@ public class VaultAuthDialog extends DialogWrapper {
     /**
      * Builds and authenticates a VaultClient.
      *
-     * @param dns       the Vault DNS
-     * @param isBasic   true for basic auth, false for session ID
-     * @param username  the username
-     * @param password  the password
-     * @param sessionId the session ID
+     * @param dns                   the Vault DNS
+     * @param isBasicAuthentication true for a username and password, false for a session ID or API access token
+     * @param username              the username
+     * @param password              the password
+     * @param sessionId             the session ID, or an API access token with or without the {@code Bearer} prefix
      * @return the authenticated VaultClient
      */
-    static @Nullable VaultClient buildVaultClient(String dns, boolean isBasic,
+    static @Nullable VaultClient buildVaultClient(String dns, boolean isBasicAuthentication,
             String username, String password, String sessionId) {
         try {
             AppSettings.AppState state = Objects.requireNonNull(AppSettings.getInstance().getState());
-            boolean allowAllCerts = state.allowAllCertificates;
+            boolean allowAllCertificates = state.allowAllCertificates;
             int timeout = state.connectionTimeout > 0 ? state.connectionTimeout : 15;
 
             ExecutorService executor = Executors.newSingleThreadExecutor();
             Future<VaultClient> future = executor.submit(() -> {
-                if (isBasic) {
+                if (isBasicAuthentication) {
                     var builder = VaultClient.newClientBuilder(VaultClient.AuthenticationType.BASIC)
                             .withVaultClientId(ToolboxProject.CLIENT_ID)
                             .withVaultDNS(dns.trim())
                             .withVaultUsername(username)
                             .withVaultPassword(password);
-                    if (allowAllCerts) builder.withAllowAllCertificates(true);
+                    if (allowAllCertificates) builder.withAllowAllCertificates(true);
                     return builder.build();
                 } else {
-                    var builder = VaultClient.newClientBuilder(VaultClient.AuthenticationType.SESSION_ID)
+                    var builder = VaultSignIn.builderFor(sessionId)
                             .withVaultClientId(ToolboxProject.CLIENT_ID)
-                            .withVaultDNS(dns.trim())
-                            .withVaultSessionId(sessionId);
-                    if (allowAllCerts) builder.withAllowAllCertificates(true);
-                    return builder.build();
+                            .withVaultDNS(dns.trim());
+                    if (allowAllCertificates) builder.withAllowAllCertificates(true);
+                    return VaultSignIn.build(builder);
                 }
             });
             try {
                 return future.get(timeout, TimeUnit.SECONDS);
-            } catch (TimeoutException e) {
+            } catch (TimeoutException timeoutFailure) {
                 future.cancel(true);
                 return null;
-            } catch (ExecutionException e) {
+            } catch (ExecutionException executionFailure) {
                 return null;
             } finally {
                 executor.shutdownNow();
             }
-        } catch (Exception e) {
+        } catch (Exception clientBuildFailure) {
             return null;
         }
     }

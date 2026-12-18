@@ -45,12 +45,12 @@ public class LogArchiveImporter {
 
                 String name = entry.getName().toLowerCase();
                 int dotIndex = name.lastIndexOf('.');
-                String ext = dotIndex >= 0 ? name.substring(dotIndex) : "";
+                String extension = dotIndex >= 0 ? name.substring(dotIndex) : "";
 
-                if (SUPPORTED_EXTENSIONS.contains(ext)) {
+                if (SUPPORTED_EXTENSIONS.contains(extension)) {
                     hasValidFile = true;
-                } else if (!ext.isEmpty() && !unsupportedExtensions.contains(ext)) {
-                    unsupportedExtensions.add(ext);
+                } else if (!extension.isEmpty() && !unsupportedExtensions.contains(extension)) {
+                    unsupportedExtensions.add(extension);
                 }
             }
 
@@ -58,8 +58,8 @@ public class LogArchiveImporter {
                 return "The selected file is not a valid Vault log archive.";
             }
             return null;
-        } catch (Exception e) {
-            logger.error("Failed to validate log archive: " + archiveFile.getName(), e);
+        } catch (Exception exception) {
+            logger.error("Failed to validate log archive: " + archiveFile.getName(), exception);
             return "The selected file is not a valid Vault log archive.";
         }
     }
@@ -83,12 +83,22 @@ public class LogArchiveImporter {
             } else {
                 return processFile(archiveFile, archiveFile, logType, targetDirectory, mapper);
             }
-        } catch (Exception e) {
-            logger.error("Error importing log archive", e);
+        } catch (Exception exception) {
+            logger.error("Error importing log archive", exception);
             return false;
         }
     }
 
+    /**
+     * Extracts the zip archive into a temporary directory, imports every extracted file (including files in
+     * nested folders) with {@link #processFile}, and deletes the temporary directory afterwards.
+     *
+     * @param archiveFile     The zip archive to extract.
+     * @param logType         The type of log being imported.
+     * @param targetDirectory The base target directory for this log type.
+     * @param mapper          The JSON mapper used to write the metadata files.
+     * @return true if at least one extracted file was imported, false otherwise.
+     */
     private boolean importZip(File archiveFile, String logType, File targetDirectory, ObjectMapper mapper) {
         File tempDir = null;
         try {
@@ -117,20 +127,34 @@ public class LogArchiveImporter {
                 }
             }
             return anyProcessed;
-        } catch (Exception e) {
-            logger.error("Error extracting zip archive", e);
+        } catch (Exception exception) {
+            logger.error("Error extracting zip archive", exception);
             return false;
         } finally {
             if (tempDir != null) {
                 try {
                     org.apache.commons.io.FileUtils.deleteDirectory(tempDir);
-                } catch (Exception ex) {
-                    logger.error("Failed to delete temp dir", ex);
+                } catch (Exception deleteFailure) {
+                    logger.error("Failed to delete temp dir", deleteFailure);
                 }
             }
         }
     }
 
+    /**
+     * Copies one log file into the target directory structure and writes its JSON metadata file. API usage and
+     * SDK runtime logs go into a folder named after the date found in the file name, with a metadata file holding
+     * the date, MD5 checksum and file name. SDK debug and profiler logs go into a session folder derived from the
+     * archive name ({@code name.id}), with a metadata file holding the session ID and name.
+     *
+     * @param file            The log file to import.
+     * @param archiveFile     The archive the file came from, used to derive the session folder for SDK debug and profiler logs.
+     * @param logType         The type of log being imported.
+     * @param targetDirectory The base target directory for this log type.
+     * @param mapper          The JSON mapper used to write the metadata file.
+     * @return true if the file was imported, false if the log type is unknown or the file name has no date.
+     * @throws Exception if the file cannot be copied or the metadata file cannot be written.
+     */
     private boolean processFile(File file, File archiveFile, String logType, File targetDirectory, ObjectMapper mapper) throws Exception {
         String fileName = file.getName();
 
@@ -188,18 +212,24 @@ public class LogArchiveImporter {
         return false;
     }
 
+    /**
+     * Calculates the MD5 checksum of a file's contents.
+     *
+     * @param file The file to hash.
+     * @return the checksum as a lowercase hexadecimal string, or an empty string if the file cannot be read.
+     */
     private String calculateMd5(File file) {
         try {
-            MessageDigest md = MessageDigest.getInstance("MD5");
-            md.update(Files.readAllBytes(file.toPath()));
-            byte[] digest = md.digest();
-            StringBuilder sb = new StringBuilder();
-            for (byte b : digest) {
-                sb.append(String.format("%02x", b));
+            MessageDigest messageDigest = MessageDigest.getInstance("MD5");
+            messageDigest.update(Files.readAllBytes(file.toPath()));
+            byte[] digest = messageDigest.digest();
+            StringBuilder hexBuilder = new StringBuilder();
+            for (byte digestByte : digest) {
+                hexBuilder.append(String.format("%02x", digestByte));
             }
-            return sb.toString();
-        } catch (Exception e) {
-            logger.error("Failed to calculate MD5", e);
+            return hexBuilder.toString();
+        } catch (Exception exception) {
+            logger.error("Failed to calculate MD5", exception);
             return "";
         }
     }

@@ -15,16 +15,14 @@ final class ProjectCloseListener implements ProjectManagerListener {
 	private static final Logger logger = LoggerFactory.getLogger(ProjectCloseListener.class);
 
 	/**
-	 * Closes the {@link ToolboxProject} instance bound to the given project, if Toolbox is enabled for it.
+	 * Closes the {@link ToolboxProject} instance bound to the given project. Instances exist for unlinked
+	 * projects too, because icon providers look them up, so every instance is closed to release the project.
 	 *
 	 * @param project the project that has just been closed.
 	 */
 	@Override
 	public void projectClosed(@NotNull Project project) {
 		logger.debug("ProjectCloseListener.projectClosed");
-		ToolboxProject toolboxProject = ToolboxProject.getInstance(project);
-		if (toolboxProject != null && toolboxProject.isToolboxEnabled()) {
-			ToolboxProject.closeInstance(project);
-		}
+		ToolboxProject.closeInstance(project);
 	}
 }

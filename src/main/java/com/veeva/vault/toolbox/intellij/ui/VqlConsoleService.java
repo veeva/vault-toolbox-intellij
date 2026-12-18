@@ -11,6 +11,12 @@ public final class VqlConsoleService {
 
     private VqlConsolePanel panel;
 
+    /**
+     * Returns the VQL Console service registered for the given project.
+     *
+     * @param project the project whose service to look up
+     * @return the project's VQL Console service
+     */
     public static VqlConsoleService getInstance(Project project) {
         return project.getService(VqlConsoleService.class);
     }

@@ -24,6 +24,7 @@ public class ObjectMeta {
         return name;
     }
 
+    /** @param name the object API name */
     public void setName(String name) {
         this.name = name;
     }
@@ -33,6 +34,7 @@ public class ObjectMeta {
         return label;
     }
 
+    /** @param label the human-readable label, may be {@code null} */
     public void setLabel(String label) {
         this.label = label;
     }
@@ -42,6 +44,7 @@ public class ObjectMeta {
         return fieldsLoaded;
     }
 
+    /** @param fieldsLoaded whether this object's fields have been fetched and cached */
     public void setFieldsLoaded(boolean fieldsLoaded) {
         this.fieldsLoaded = fieldsLoaded;
     }
@@ -51,6 +54,7 @@ public class ObjectMeta {
         return fieldsByName;
     }
 
+    /** @param fieldsByName fields keyed by field name; {@code null} is stored as an empty map */
     public void setFieldsByName(Map<String, FieldMeta> fieldsByName) {
         this.fieldsByName = fieldsByName != null ? fieldsByName : new LinkedHashMap<>();
     }
@@ -60,6 +64,7 @@ public class ObjectMeta {
         return relationshipsByName;
     }
 
+    /** @param relationshipsByName relationships keyed by relationship name; {@code null} is stored as an empty map */
     public void setRelationshipsByName(Map<String, RelationshipMeta> relationshipsByName) {
         this.relationshipsByName = relationshipsByName != null ? relationshipsByName : new LinkedHashMap<>();
     }

@@ -1,7 +1,7 @@
 package com.veeva.vault.toolbox.intellij.ui;
 
 import com.veeva.vault.toolbox.intellij.project.ToolboxProject;
-import org.jdesktop.swingx.JXComboBox;
+import com.intellij.openapi.ui.ComboBox;
 
 import javax.swing.*;
 import java.awt.*;
@@ -14,7 +14,7 @@ public class DeveloperLogsPanel extends JPanel {
     private final ToolboxProject toolboxProject;
     private final DeveloperLogsDialog.LogType initialType;
 
-    private JXComboBox typeComboBox;
+    private ComboBox<DeveloperLogsDialog.LogType> typeComboBox;
 
     private JPanel cardPanel;
     private CardLayout cardLayout;
@@ -50,12 +50,12 @@ public class DeveloperLogsPanel extends JPanel {
     private void initTopPanel() {
         JPanel topPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 5));
 
-        typeComboBox = new JXComboBox(DeveloperLogsDialog.LogType.values());
+        typeComboBox = new ComboBox<>(DeveloperLogsDialog.LogType.values());
         topPanel.add(typeComboBox);
 
         add(topPanel, BorderLayout.NORTH);
 
-        typeComboBox.addActionListener(e -> updateActivePanel());
+        typeComboBox.addActionListener(event -> updateActivePanel());
     }
 
     /**

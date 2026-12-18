@@ -1,0 +1,27 @@
+{
+  "name": "OrderedGoldenPackage",
+  "author": "golden-author",
+  "description": "Golden fixture package (ordered)",
+  "summary": "Golden fixture summary",
+  "vault": 999,
+  "packageType": "MIGRATION",
+  "components": [
+    {"step": "00010", "path": "mdl/1234/Picklist/Picklist.color__c.mdl"},
+    {"step": "00020", "path": "mdl/5678/Object/Object.sample__c.mdl"},
+    {"step": "00030", "path": "data/account_data.csv"}
+  ],
+  "javaSdk": {
+    "path": "javasdk/src/main/java/com/veeva/vault/custom",
+    "deploymentOption": "INCREMENTAL"
+  },
+  "webSdk": {
+    "distributions": [
+      {
+        "name": "myapp",
+        "manifest": "websdk/myapp/distribution-manifest.json",
+        "path": "websdk/myapp/dist",
+        "shell": "websdk/myapp/build.sh"
+      }
+    ]
+  }
+}

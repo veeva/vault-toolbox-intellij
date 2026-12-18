@@ -14,26 +14,32 @@ public class PicklistValueMeta {
     private String label;
     private boolean active = true;
 
+    /** @return the picklist value API name */
     public String getName() {
         return name;
     }
 
+    /** @param name the picklist value API name */
     public void setName(String name) {
         this.name = name;
     }
 
+    /** @return the human-readable label, or {@code null} */
     public String getLabel() {
         return label;
     }
 
+    /** @param label the human-readable label, may be {@code null} */
     public void setLabel(String label) {
         this.label = label;
     }
 
+    /** @return whether the value is active; defaults to {@code true} */
     public boolean isActive() {
         return active;
     }
 
+    /** @param active whether the value is active */
     public void setActive(boolean active) {
         this.active = active;
     }

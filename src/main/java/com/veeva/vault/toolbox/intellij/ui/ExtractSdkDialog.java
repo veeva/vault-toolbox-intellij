@@ -13,7 +13,6 @@ import javax.swing.*;
  */
 public class ExtractSdkDialog extends DialogWrapper {
 
-	private final ToolboxProject toolboxProject;
 
 	/**
 	 * Initializes the Extract SDK dialog.
@@ -22,7 +21,6 @@ public class ExtractSdkDialog extends DialogWrapper {
 	 */
 	public ExtractSdkDialog(ToolboxProject toolboxProject) {
 		super(toolboxProject.getProject(), false);
-		this.toolboxProject = toolboxProject;
 		this.setModal(true);
 		this.setUndecorated(true);
 		this.setResizable(false);
@@ -30,11 +28,21 @@ public class ExtractSdkDialog extends DialogWrapper {
 		init();
 	}
 
+	/**
+	 * Applies the default dialog validation; the confirmation has no inputs to check.
+	 *
+	 * @return the validation result from the superclass
+	 */
 	@Override
 	protected @Nullable ValidationInfo doValidate() {
 		return super.doValidate();
 	}
 
+	/**
+	 * Builds the dialog body containing the extraction confirmation question.
+	 *
+	 * @return the panel holding the confirmation label
+	 */
 	@Nullable
 	@Override
 	protected JComponent createCenterPanel() {

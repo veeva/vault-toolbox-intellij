@@ -21,14 +21,17 @@ public class FieldMeta {
         return name;
     }
 
+    /** @param name the field API name */
     public void setName(String name) {
         this.name = name;
     }
 
+    /** @return the human-readable label, or {@code null} */
     public String getLabel() {
         return label;
     }
 
+    /** @param label the human-readable label, may be {@code null} */
     public void setLabel(String label) {
         this.label = label;
     }
@@ -38,6 +41,7 @@ public class FieldMeta {
         return type;
     }
 
+    /** @param type the field data type */
     public void setType(String type) {
         this.type = type;
     }
@@ -47,6 +51,7 @@ public class FieldMeta {
         return picklist;
     }
 
+    /** @param picklist the referenced picklist name, or {@code null} for non-picklist fields */
     public void setPicklist(String picklist) {
         this.picklist = picklist;
     }
@@ -56,14 +61,17 @@ public class FieldMeta {
         return referencedObject;
     }
 
+    /** @param referencedObject the referenced object name, or {@code null} for non-object fields */
     public void setReferencedObject(String referencedObject) {
         this.referencedObject = referencedObject;
     }
 
+    /** @return whether Vault requires a value for this field */
     public boolean isRequired() {
         return required;
     }
 
+    /** @param required whether Vault requires a value for this field */
     public void setRequired(boolean required) {
         this.required = required;
     }

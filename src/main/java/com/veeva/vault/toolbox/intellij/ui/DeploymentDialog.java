@@ -21,14 +21,29 @@ public class DeploymentDialog extends DialogWrapper {
 
         private final String displayName;
 
+        /**
+         * Creates a package type with the label shown in the package type selector.
+         *
+         * @param displayName The label shown to the user.
+         */
         PackageType(String displayName) {
             this.displayName = displayName;
         }
 
+        /**
+         * Returns the label shown to the user for this package type.
+         *
+         * @return The display name.
+         */
         public String getDisplayName() {
             return displayName;
         }
         
+        /**
+         * Returns the display name so the package type renders as its label in combo boxes.
+         *
+         * @return The display name.
+         */
         @Override
         public String toString() {
             return displayName;
@@ -53,10 +68,16 @@ public class DeploymentDialog extends DialogWrapper {
         setTitle("Deployment Packages");
     }
 
+    /**
+     * Creates the deployment panel, tied to this dialog's disposable so its project-wide
+     * listeners are removed when the dialog closes.
+     *
+     * @return the deployment panel
+     */
     @Nullable
     @Override
     protected JComponent createCenterPanel() {
-        deploymentPanel = new DeploymentPanel(toolboxProject, initialType);
+        deploymentPanel = new DeploymentPanel(toolboxProject, initialType, getDisposable());
         return deploymentPanel;
     }
 }

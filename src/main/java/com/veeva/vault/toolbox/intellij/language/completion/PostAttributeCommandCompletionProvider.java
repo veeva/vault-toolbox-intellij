@@ -16,6 +16,7 @@ import java.util.List;
 public class PostAttributeCommandCompletionProvider extends CompletionProvider<CompletionParameters> {
     private static final List<String> POSITIONS = List.of("FIRST", "LAST", "AFTER");
 
+    /** Adds each positioning keyword as a case-insensitive suggestion. */
     @Override
     protected void addCompletions(
             @NotNull CompletionParameters completionParameters,

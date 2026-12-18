@@ -18,6 +18,9 @@ public class ToolboxFile extends VaultModel {
 	private String localPath;
 	private String remoteMd5;
 
+	/**
+	 * Creates an empty entry, used by the XML serializer when it restores saved settings.
+	 */
 	public ToolboxFile() {
 	}
 
@@ -41,6 +44,11 @@ public class ToolboxFile extends VaultModel {
 		return lastSyncDate;
 	}
 
+	/**
+	 * Sets the timestamp of the last successful sync.
+	 *
+	 * @param lastSyncDate the timestamp, formatted as ISO-8601 UTC
+	 */
 	public void setLastSyncDate(String lastSyncDate) {
 		this.lastSyncDate = lastSyncDate;
 	}
@@ -52,6 +60,11 @@ public class ToolboxFile extends VaultModel {
 		return localPath;
 	}
 
+	/**
+	 * Sets the local path of the linked file.
+	 *
+	 * @param localPath the local path of the linked file
+	 */
 	public void setLocalPath(String localPath) {
 		this.localPath = localPath;
 	}

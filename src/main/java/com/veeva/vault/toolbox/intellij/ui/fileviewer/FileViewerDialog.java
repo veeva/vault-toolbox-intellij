@@ -50,6 +50,13 @@ public class FileViewerDialog extends DialogWrapper {
         setTitle("File Viewer: " + target.getName());
     }
 
+    /**
+     * Builds the dialog body. A directory shows a collapsible file list beside a viewer for the
+     * selected file, with viewers cached per file name; a single file shows its viewer directly;
+     * anything else shows an error label.
+     *
+     * @return the main panel of the dialog
+     */
     @Override
     protected @Nullable JComponent createCenterPanel() {
         JBPanel<?> mainPanel = new JBPanel<>(new BorderLayout());
@@ -58,12 +65,12 @@ public class FileViewerDialog extends DialogWrapper {
         if (target.isDirectory()) {
             File[] files = target.listFiles();
             if (files != null) {
-                Arrays.sort(files, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+                Arrays.sort(files, (first, second) -> first.getName().compareToIgnoreCase(second.getName()));
 
                 List<String> fileNames = new ArrayList<>();
-                for (File f : files) {
-                    if (f.isFile()) {
-                        fileNames.add(f.getName());
+                for (File file : files) {
+                    if (file.isFile()) {
+                        fileNames.add(file.getName());
                     }
                 }
 
@@ -71,6 +78,7 @@ public class FileViewerDialog extends DialogWrapper {
                 fileList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
 
                 fileList.setCellRenderer(new DefaultListCellRenderer() {
+                    /** Renders a file name with extra padding around the label. */
                     @Override
                     public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean isSelected, boolean cellHasFocus) {
                         JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
@@ -89,8 +97,9 @@ public class FileViewerDialog extends DialogWrapper {
 
                 DefaultActionGroup actionGroup = new DefaultActionGroup();
                 actionGroup.add(new AnAction("Collapse File List", "Show/Hide the file list", AllIcons.General.ArrowLeft) {
+                    /** Hides the file list when it is shown, and shows it again when it is hidden. */
                     @Override
-                    public void actionPerformed(@NotNull AnActionEvent e) {
+                    public void actionPerformed(@NotNull AnActionEvent event) {
                         if (splitter.getFirstComponent() != null) {
                             splitter.setFirstComponent(null);
                         } else {
@@ -98,11 +107,12 @@ public class FileViewerDialog extends DialogWrapper {
                         }
                     }
 
+                    /** Switches the arrow icon and text between collapse and expand to match the file list's visibility. */
                     @Override
-                    public void update(@NotNull AnActionEvent e) {
+                    public void update(@NotNull AnActionEvent event) {
                         boolean isVisible = splitter.getFirstComponent() != null;
-                        e.getPresentation().setIcon(isVisible ? AllIcons.General.ArrowLeft : AllIcons.General.ArrowRight);
-                        e.getPresentation().setText(isVisible ? "Collapse File List" : "Expand File List");
+                        event.getPresentation().setIcon(isVisible ? AllIcons.General.ArrowLeft : AllIcons.General.ArrowRight);
+                        event.getPresentation().setText(isVisible ? "Collapse File List" : "Expand File List");
                     }
                 });
 
@@ -122,13 +132,13 @@ public class FileViewerDialog extends DialogWrapper {
 
                 Map<String, JComponent> viewerCache = new HashMap<>();
 
-                fileList.addListSelectionListener(e -> {
-                    if (!e.getValueIsAdjusting()) {
+                fileList.addListSelectionListener(event -> {
+                    if (!event.getValueIsAdjusting()) {
                         String selectedName = fileList.getSelectedValue();
                         if (selectedName != null) {
-                            JComponent viewer = viewerCache.computeIfAbsent(selectedName, k -> {
-                                File f = new File(target, selectedName);
-                                return createViewerComponent(project, f, getDisposable(), true);
+                            JComponent viewer = viewerCache.computeIfAbsent(selectedName, cacheKey -> {
+                                File selectedFile = new File(target, selectedName);
+                                return createViewerComponent(project, selectedFile, getDisposable(), true);
                             });
 
                             contentPanel.removeAll();
@@ -175,12 +185,12 @@ public class FileViewerDialog extends DialogWrapper {
 
                 inner.add(new JBLabel("Archive File: " + file.getName(), AllIcons.FileTypes.Archive, SwingConstants.CENTER), BorderLayout.NORTH);
 
-                JButton openBtn = new JButton("Open Archive in New Window");
-                openBtn.addActionListener(e -> {
+                JButton openButton = new JButton("Open Archive in New Window");
+                openButton.addActionListener(event -> {
                     new FileViewerDialog(project, file).show();
                 });
 
-                inner.add(openBtn, BorderLayout.CENTER);
+                inner.add(openButton, BorderLayout.CENTER);
                 panel.add(inner);
                 return panel;
             } else {
@@ -193,6 +203,11 @@ public class FileViewerDialog extends DialogWrapper {
         }
     }
 
+    /**
+     * Shows only the OK button, which closes the dialog.
+     *
+     * @return the dialog actions
+     */
     @NotNull
     @Override
     protected Action[] createActions() {

@@ -11,6 +11,11 @@ import org.jetbrains.annotations.NotNull;
  * can correctly attribute PSI nodes back to their language.
  */
 public class MdlElementType extends IElementType {
+    /**
+     * Creates an MDL element type.
+     *
+     * @param debugName the name shown for this element type in PSI viewers and debug output
+     */
     public MdlElementType(@NotNull @NonNls String debugName) {
         super(debugName, MdlLanguage.INSTANCE);
     }

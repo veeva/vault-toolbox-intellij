@@ -1,0 +1,16 @@
+RECREATE Object sample__c (
+   label('Sample'),
+   label_plural('Samples'),
+   active(true),
+   in_menu(true),
+   object_class('base')
+);
+
+RECREATE Picklist shape__c (
+   label('Shape'),
+   active(true),
+   PicklistValue round__c(
+      label('Round'),
+      active(true),
+      order(0))
+);

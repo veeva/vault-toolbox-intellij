@@ -4,6 +4,7 @@ import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.project.Project;
 import com.veeva.vault.vapil.api.client.VaultClient;
 import com.veeva.vault.vapil.api.model.response.QueryResponse;
+import com.veeva.vault.vapil.api.model.response.VaultResponse;
 import com.veeva.vault.vapil.api.request.QueryRequest;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -18,7 +19,10 @@ import java.util.function.Consumer;
  *
  * <p>VQL is read-only by design; this task never mutates Vault data. Either
  * {@code vql} (for a fresh query) or {@code pageUrl} (for pagination) is supplied;
- * exactly one is expected to be non-null.
+ * exactly one is expected to be non-null. Every request sets
+ * {@code X-VaultAPI-DescribeQuery}, so the response names the query target and describes
+ * the returned fields (labels, types, editability), and a {@code WARNING} response
+ * reaches the caller with its data and warnings.</p>
  */
 public class RunVqlQueryTask extends ToolboxTask {
 
@@ -65,6 +69,12 @@ public class RunVqlQueryTask extends ToolboxTask {
         }
     }
 
+    /**
+     * Runs the query, or fetches the requested page, with query describing turned on and records
+     * the response, the elapsed time, and whether the session had expired.
+     *
+     * @param indicator the progress indicator, kept so {@link #requestCancel} can cancel the task
+     */
     @Override
     public void run(@NotNull ProgressIndicator indicator) {
         this.indicator = indicator;
@@ -75,7 +85,7 @@ public class RunVqlQueryTask extends ToolboxTask {
             return;
         }
 
-        QueryRequest request = client.newRequest(QueryRequest.class);
+        QueryRequest request = client.newRequest(QueryRequest.class).setDescribeQuery(true);
         long start = System.currentTimeMillis();
         response = (pageUrl != null) ? request.queryByPage(pageUrl) : request.query(vql);
         elapsedMillis = System.currentTimeMillis() - start;
@@ -85,6 +95,10 @@ public class RunVqlQueryTask extends ToolboxTask {
         }
     }
 
+    /**
+     * Passes a successful response and its elapsed time to the result callback, or reports a
+     * missing or failed response to the error callback. Does nothing if the session expired.
+     */
     @Override
     public void onSuccess() {
         if (sessionExpired) {
@@ -101,6 +115,12 @@ public class RunVqlQueryTask extends ToolboxTask {
         onResult.accept(response, elapsedMillis);
     }
 
+    /**
+     * Reports an unexpected failure to the error callback, unless it was an expired session that
+     * the toolbox project already handled.
+     *
+     * @param error the failure thrown by {@link #run}
+     */
     @Override
     public void onThrowable(@NotNull Throwable error) {
         if (error instanceof Exception && toolboxProject.handleSessionExpiration((Exception) error)) {
@@ -109,6 +129,9 @@ public class RunVqlQueryTask extends ToolboxTask {
         onError.accept(error.getMessage() != null ? error.getMessage() : error.toString());
     }
 
+    /**
+     * Refreshes the toolbox project and then runs the {@code onFinally} callback.
+     */
     @Override
     public void onFinished() {
         super.onFinished();
@@ -116,14 +139,19 @@ public class RunVqlQueryTask extends ToolboxTask {
     }
 
     /**
-     * Extracts a user-facing message from a failed response, mirroring the convention
-     * used elsewhere (response message first, then the first error entry).
+     * Extracts a user-facing message from a failed response: the response message, or
+     * else the first error with its type, such as {@code MALFORMED_URL: ...}.
+     *
+     * @param response the failed response
+     * @return the message to show
      */
-    private static String extractErrorMessage(QueryResponse response) {
+    static String extractErrorMessage(QueryResponse response) {
         String message = response.getResponseMessage();
         if ((message == null || message.isEmpty())
                 && response.getErrors() != null && !response.getErrors().isEmpty()) {
-            message = response.getErrors().get(0).getMessage();
+            VaultResponse.APIResponseError error = response.getErrors().get(0);
+            message = error.getType() != null && !error.getType().isEmpty()
+                    ? error.getType() + ": " + error.getMessage() : error.getMessage();
         }
         return (message == null || message.isEmpty()) ? "Query failed." : message;
     }

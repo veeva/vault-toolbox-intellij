@@ -41,12 +41,19 @@ public class VqlSyntaxHighlighter extends SyntaxHighlighterBase {
     private static final TextAttributesKey[] DOT_KEYS = {DOT};
     private static final TextAttributesKey[] EMPTY_KEYS = new TextAttributesKey[0];
 
+    /** Returns a new {@link VqlLexer} for highlighting. */
     @NotNull
     @Override
     public Lexer getHighlightingLexer() {
         return new VqlLexer();
     }
 
+    /**
+     * Maps a VQL token type to its color key.
+     *
+     * @param tokenType the token type from {@link VqlLexer}
+     * @return the matching color keys, or an empty array for unrecognized tokens
+     */
     @NotNull
     @Override
     public TextAttributesKey[] getTokenHighlights(IElementType tokenType) {

@@ -19,6 +19,7 @@ import java.util.List;
  */
 public class MdlUtil {
 
+    /** Prevents instantiation of this static utility class. */
     private MdlUtil() {
     }
 

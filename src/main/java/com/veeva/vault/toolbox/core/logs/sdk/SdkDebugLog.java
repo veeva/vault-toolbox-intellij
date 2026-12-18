@@ -79,8 +79,8 @@ public class SdkDebugLog {
                     sysdataEntries.clear();
                 }
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage());
+        } catch (Exception exception) {
+            logger.error(exception.getMessage());
         }
     }
 
@@ -120,13 +120,16 @@ public class SdkDebugLog {
             } else {
                 analyzeLogFile(inputFile, outputFile);
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage());
+        } catch (Exception exception) {
+            logger.error(exception.getMessage());
         }
     }
 
     /**
      * Parses a single SDK debug log file and writes the structured entries to the output CSV.
+     * Lines that do not start with a timestamp, such as stack trace lines, are appended to the
+     * message of the entry before them. Lines that cannot be parsed are skipped, together with
+     * their continuation lines.
      *
      * @param logFile    the source text log file
      * @param outputFile the destination CSV file
@@ -160,46 +163,52 @@ public class SdkDebugLog {
             csvMetadataWriter.addColumn("message");
 
             List<SdkDebugLogEntry> sdkDebugLogEntries = new ArrayList<>();
-            BufferedReader reader = new BufferedReader(new FileReader(logFile));
-            String lineBuffer = reader.readLine();
-            SdkDebugLogEntry lastSdkDebugLogEntry = null;
+            try (BufferedReader reader = new BufferedReader(new FileReader(logFile))) {
+                String lineBuffer = reader.readLine();
+                SdkDebugLogEntry lastSdkDebugLogEntry = null;
 
-            if (lineBuffer != null) {
-                while (lineBuffer != null) {
-                    if (lineBuffer.length() > 23 && Date.isDateTime(lineBuffer.substring(0, 23))) {
-                        if (sdkDebugLogEntries.size() == BATCH_SIZE) {
-                            csvMetadataWriter.writeAllRows(!outputFile.exists(), outputFile.exists(), outputFile, sdkDebugLogEntries);
-                            sdkDebugLogEntries.clear();
+                if (lineBuffer != null) {
+                    while (lineBuffer != null) {
+                        if (lineBuffer.length() > 23 && Date.isDateTime(lineBuffer.substring(0, 23))) {
+                            if (sdkDebugLogEntries.size() == BATCH_SIZE) {
+                                csvMetadataWriter.writeAllRows(!outputFile.exists(), outputFile.exists(), outputFile, sdkDebugLogEntries);
+                                sdkDebugLogEntries.clear();
+                            }
+                            SdkDebugLogEntry sdkDebugLogEntry = transformLine(lineBuffer);
+                            if (sdkDebugLogEntry != null) {
+                                sdkDebugLogEntry.setLogFile(logFile.getName());
+                                sdkDebugLogEntries.add(sdkDebugLogEntry);
+                            }
+                            lastSdkDebugLogEntry = sdkDebugLogEntry;
+                        } else if (lastSdkDebugLogEntry != null) {
+                            lastSdkDebugLogEntry.setMessage(lastSdkDebugLogEntry.getMessage() + " " + lineBuffer);
                         }
-                        SdkDebugLogEntry sdkDebugLogEntry = transformLine(lineBuffer, reader);
-                        sdkDebugLogEntry.setLogFile(logFile.getName());
-                        sdkDebugLogEntries.add(sdkDebugLogEntry);
-                        lastSdkDebugLogEntry = sdkDebugLogEntry;
-                    } else if (lastSdkDebugLogEntry != null) {
-                        lastSdkDebugLogEntry.setMessage(lastSdkDebugLogEntry.getMessage() + " " + lineBuffer);
+
+                        lineBuffer = reader.readLine();
                     }
 
-                    lineBuffer = reader.readLine();
-                }
-
-                if (!sdkDebugLogEntries.isEmpty()) {
-                    csvMetadataWriter.writeAllRows(!outputFile.exists(), outputFile.exists(), outputFile, sdkDebugLogEntries);
+                    if (!sdkDebugLogEntries.isEmpty()) {
+                        csvMetadataWriter.writeAllRows(!outputFile.exists(), outputFile.exists(), outputFile, sdkDebugLogEntries);
+                    }
                 }
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        } catch (Exception exception) {
+            logger.error(exception.getMessage(), exception);
         }
     }
 
     /**
      * Transforms a raw log line into a structured {@link SdkDebugLogEntry}.
-     * Handles different log types such as SYSDATA, SYSERR, SYSWRN, SYSINFO, and PERF.
+     * Handles different log types such as SYSDATA, SYSERR, SYSWRN, SYSINFO, and PERF. A SYSPERF
+     * line with no SYSDATA entry for its class keeps empty request attributes.
+     * <p>
+     * Only the given line is read; the caller appends any continuation lines, such as the
+     * stack trace of a SYSERR entry, to the returned entry's message.
      *
      * @param lineBuffer the raw log line starting with a timestamp
-     * @param reader     the reader for accessing subsequent lines (e.g., for stack traces)
-     * @return the parsed log entry
+     * @return the parsed log entry, or {@code null} when the line cannot be parsed
      */
-    private SdkDebugLogEntry transformLine(String lineBuffer, BufferedReader reader) {
+    private SdkDebugLogEntry transformLine(String lineBuffer) {
         try {
             SdkDebugLogEntry sdkDebugLogEntry = new SdkDebugLogEntry();
 
@@ -233,24 +242,12 @@ public class SdkDebugLog {
                     break;
                 case "SYSERR":
                     sdkDebugLogEntry.setCategory("EXCEPTION");
-                    StringBuilder exceptionBuilder = new StringBuilder();
-                    String errorBuffer = tempBuffer;
-                    while (errorBuffer != null) {
-                        exceptionBuilder.append(errorBuffer).append(" ");
-                        errorBuffer = reader.readLine();
-                    }
-                    sdkDebugLogEntry.setMessage(exceptionBuilder.toString());
+                    sdkDebugLogEntry.setMessage(tempBuffer);
                     setRequestAttributes(sdkDebugLogEntry);
                     break;
                 case "SYSWRN":
                     sdkDebugLogEntry.setCategory("ALERT");
-                    StringBuilder warningBuilder = new StringBuilder();
-                    String warningBuffer = tempBuffer;
-                    while (warningBuffer != null) {
-                        warningBuilder.append(warningBuffer).append("\n");
-                        warningBuffer = reader.readLine();
-                    }
-                    sdkDebugLogEntry.setMessage(warningBuilder.toString());
+                    sdkDebugLogEntry.setMessage(tempBuffer);
                     setRequestAttributes(sdkDebugLogEntry);
                     break;
                 case "SYSINFO":
@@ -297,14 +294,15 @@ public class SdkDebugLog {
                         setRequestAttributes(sdkDebugLogEntry);
                     } else {
                         sdkDebugLogEntry.setCategory("SYSPERF");
-                        SdkDebugLogEntry matchingEntry = sysdataEntries.stream()
+                        sysdataEntries.stream()
                                 .filter(entry -> sdkDebugLogEntry.getClassName().equals(entry.getClassName()))
                                 .findFirst()
-                                .get();
-                        sdkDebugLogEntry.setExecutionId(matchingEntry.getExecutionId());
-                        sdkDebugLogEntry.setVaultId(matchingEntry.getVaultId());
-                        sdkDebugLogEntry.setUserId(matchingEntry.getUserId());
-                        sdkDebugLogEntry.setTransactionId(matchingEntry.getTransactionId());
+                                .ifPresent(matchingEntry -> {
+                                    sdkDebugLogEntry.setExecutionId(matchingEntry.getExecutionId());
+                                    sdkDebugLogEntry.setVaultId(matchingEntry.getVaultId());
+                                    sdkDebugLogEntry.setUserId(matchingEntry.getUserId());
+                                    sdkDebugLogEntry.setTransactionId(matchingEntry.getTransactionId());
+                                });
                     }
 
                     List<String> metrics = Arrays.asList(tempBuffer.split(" "));
@@ -329,19 +327,24 @@ public class SdkDebugLog {
             }
 
             return sdkDebugLogEntry;
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+        } catch (Exception exception) {
+            logger.error(exception.getMessage(), exception);
             return null;
         }
     }
 
     /**
      * Copies request-level attributes (execution ID, vault ID, etc.) from the most recent SYSDATA entry.
+     * Leaves the entry unchanged when no SYSDATA entry has been read yet, for example in a log file
+     * that starts partway through a request.
      *
      * @param sdkDebugLogEntry the entry to update
      * @return the updated entry
      */
     private SdkDebugLogEntry setRequestAttributes(SdkDebugLogEntry sdkDebugLogEntry) {
+        if (numEntryPoints == 0) {
+            return sdkDebugLogEntry;
+        }
         SdkDebugLogEntry sysDataEntry = sysdataEntries.get(numEntryPoints - 1);
         sdkDebugLogEntry.setExecutionId(sysDataEntry.getExecutionId());
         sdkDebugLogEntry.setVaultId(sysDataEntry.getVaultId());
